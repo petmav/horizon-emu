@@ -19,6 +19,8 @@
 
 use std::ffi::c_void;
 
+use super::{Encoded, Format, Rate};
+
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = *const c_void;
 type CFDictionaryRef = *const c_void;
@@ -175,35 +177,6 @@ const CF_NUMBER_SINT32: isize = 3;
 const CF_NUMBER_FLOAT64: isize = 6;
 /// `kVTEncodeInfo_FrameDropped`.
 const FRAME_DROPPED: u32 = 1 << 1;
-
-/// What the session is made for: changing it takes a new session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Format {
-    pub width: u32,
-    pub height: u32,
-    /// CABAC rather than CAVLC.
-    pub cabac: bool,
-}
-
-/// The rate control's targets, set on the running session
-/// (`kVTCompressionPropertyKey_AverageBitRate`, `ExpectedFrameRate`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rate {
-    /// Bits a second.
-    pub bit_rate: u32,
-    /// Pictures a second; none when the driver gives none, which leaves
-    /// the session's last.
-    pub frame_rate: Option<f64>,
-}
-
-/// One encoded picture: its NAL units (header byte first, no start code,
-/// emulation prevention bytes in) and the session's parameter sets for it.
-#[derive(Debug, Default)]
-pub struct Encoded {
-    pub sps: Vec<u8>,
-    pub pps: Vec<u8>,
-    pub nal_units: Vec<Vec<u8>>,
-}
 
 /// What the output callback leaves for the call that encoded the picture.
 #[derive(Default)]

@@ -282,10 +282,11 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
 /// own parameter sets: the slices are valid under them, show the input,
 /// and complete with the syncpoint and status record grc waits for.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "no H.264 encoder on this host")]
 fn encoded_pictures_decode_under_the_drivers_parameter_sets() {
     let bench = Bench::new();
     let (sps, pps) = driver_sets();
-    let mut decoder = crate::soc::nvdec::videotoolbox::Session::new(&sps, &[&pps]).unwrap();
+    let mut decoder = crate::soc::nvdec::host::Session::new(&sps, &[&pps]).unwrap();
     for index in 0..40 {
         let (luma, chroma) = bench.picture(index);
         bench.methods(index).unwrap();
@@ -382,6 +383,7 @@ fn only_the_known_firmware_starts_it_and_methods_wait_for_it() {
 /// A picture the model cannot read stops the engine: the increment
 /// queued behind it never counts, and the next THI access refuses.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "no H.264 encoder on this host")]
 fn a_failed_picture_stops_the_engine_without_completing_its_fence() {
     let bench = Bench::new();
     bench.picture(0);
@@ -415,7 +417,25 @@ fn a_setup_of_another_class_version_is_refused_at_execute() {
     assert!(bench.notes.take()[0].contains("magic"));
 }
 
+/// Without a host encoder the picture is refused, not faked: the engine
+/// stops, the fence behind the picture never counts and no bitstream is
+/// claimed.
+#[cfg(not(target_os = "macos"))]
 #[test]
+fn without_a_host_encoder_execute_stops_the_engine() {
+    let bench = Bench::new();
+    bench.picture(0);
+    bench.methods(0).unwrap();
+    bench.nvenc.drain();
+    assert_eq!(bench.syncpoints.get(SYNCPOINT), Some(0));
+    assert_eq!(bench.word(STATUS + status::TOTAL_BITS as u64), 0);
+    let notes = bench.notes.take();
+    assert!(notes[0].contains("no H.264 encoder"), "{notes:?}");
+    assert_eq!(bench.nvenc.thi_write(THI_METHOD_OFFSET, 0), None);
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "no H.264 encoder on this host")]
 fn the_state_survives_a_snapshot_and_the_encoder_starts_over() {
     let bench = Bench::new();
     bench.picture(0);

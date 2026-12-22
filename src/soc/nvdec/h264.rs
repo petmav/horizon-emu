@@ -501,9 +501,22 @@ impl BitReader<'_> {
     }
 }
 
-/// `pic_parameter_set_id` of a slice NAL unit (third field of its header,
-/// §7.3.3).
+/// `pic_parameter_set_id` of a slice NAL unit.
 pub fn slice_pps_id(slice: &[u8]) -> Option<u32> {
+    slice_header(slice).map(|[_, _, id]| id)
+}
+
+/// Whether a slice NAL unit is a B slice (`slice_type` % 5 == 1, Table
+/// 7-6). `false` for a header that cannot be read, which the decoder
+/// given it refuses.
+#[cfg(not(target_os = "macos"))]
+pub fn is_b_slice(slice: &[u8]) -> bool {
+    slice_header(slice).is_some_and(|[_, kind, _]| kind % 5 == 1)
+}
+
+/// The first three fields of a slice NAL unit's header (§7.3.3):
+/// `first_mb_in_slice`, `slice_type` and `pic_parameter_set_id`.
+fn slice_header(slice: &[u8]) -> Option<[u32; 3]> {
     // Remove emulation prevention from enough of the header.
     let mut rbsp = Vec::new();
     let mut zeros = 0;
@@ -519,9 +532,7 @@ pub fn slice_pps_id(slice: &[u8]) -> Option<u32> {
         bytes: &rbsp,
         at: 0,
     };
-    reader.ue()?; // first_mb_in_slice
-    reader.ue()?; // slice_type
-    reader.ue()
+    Some([reader.ue()?, reader.ue()?, reader.ue()?])
 }
 
 #[cfg(test)]

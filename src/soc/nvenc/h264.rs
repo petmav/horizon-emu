@@ -13,7 +13,7 @@
 //! kept bit for bit, so what it depends on must agree between the two
 //! (`check`): entropy coder, 8x8 transform, constrained intra prediction,
 //! chroma QP offsets, no weighted prediction, frames only, 4:2:0. Slices
-//! must reference one picture, the latest (see `videotoolbox`): what the
+//! must reference one picture, the latest (see `host`): what the
 //! driver's decoder holds as the first of list 0 whatever it keeps.
 
 /// Reads bits of an RBSP, most significant first.
