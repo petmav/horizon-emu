@@ -1,5 +1,6 @@
 //! `--control SOCKET`: a Unix socket through which another program drives
-//! a running machine while it runs.
+//! a running machine while it runs. On Windows too it is an `AF_UNIX`
+//! socket at the path SOCKET ([`horizon_emu::host::local`]).
 //!
 //! One request per line, one JSON object each, answered with one JSON line:
 //!
@@ -68,10 +69,6 @@
 
 use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
-    os::{
-        fd::AsRawFd,
-        unix::net::{UnixListener, UnixStream},
-    },
     path::Path,
     sync::{
         Mutex,
@@ -81,9 +78,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use horizon_emu::soc::{
-    joycon::{Button, Pad},
-    ntag::Ntag215,
+use horizon_emu::{
+    host::local::{LocalListener, LocalStream},
+    soc::{
+        joycon::{Button, Pad},
+        ntag::Ntag215,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -171,26 +171,20 @@ impl Controlled<'_> {
 
 /// Serves `listener` until the program closes, each connection on a thread
 /// of its own.
-pub fn serve(listener: UnixListener, controlled: &Controlled) {
+pub fn serve(listener: LocalListener, controlled: &Controlled) {
     if listener.set_nonblocking(true).is_err() {
         return;
     }
     thread::scope(|scope| {
         while !controlled.closing.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok(stream) => {
                     scope.spawn(move || connection(stream, controlled));
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     // Until someone connects, or for a look at whether the
                     // program is closing.
-                    let mut waiting = libc::pollfd {
-                        fd: listener.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: one valid pollfd, for as long as the call.
-                    unsafe { libc::poll(&mut waiting, 1, POLL.as_millis() as libc::c_int) };
+                    listener.wait(POLL);
                 }
                 Err(_) => return,
             }
@@ -198,10 +192,11 @@ pub fn serve(listener: UnixListener, controlled: &Controlled) {
     });
 }
 
-fn connection(stream: UnixStream, controlled: &Controlled) {
-    if stream.set_nonblocking(false).is_err() || stream.set_read_timeout(Some(POLL)).is_err() {
+fn connection(mut stream: LocalStream, controlled: &Controlled) {
+    if stream.set_nonblocking(false).is_err() {
         return;
     }
+    stream.set_read_timeout(Some(POLL));
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };

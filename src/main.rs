@@ -26,6 +26,7 @@ use horizon_emu::{
     },
     boot::{BootParams, DramSize},
     bootrom, cdn,
+    host::local::LocalListener,
     host_pad::HostPads,
     image::KernelImage,
     ipc::{self, Client, ResultCode, Tracker},
@@ -437,7 +438,9 @@ taken as it is, such as one inside a process):
                       machine into a directory, for restore), frames
                       (the raw picture), buttons, touches, the Joy-Con
                       rails and amiibo held or let go as the client says.
-                      One JSON object per line, a connection per thread
+                      One JSON object per line, a connection per thread.
+                      SOCKET is a path on Windows too (an AF_UNIX socket,
+                      Windows 10 version 1803 or later)
   --survey            do not stop at device accesses nothing models: answer
                       reads with zero, drop writes, and print each. Not a
                       faithful run; it lists what the guest wants
@@ -619,14 +622,14 @@ impl Snapshotter {
 }
 
 /// Copies `source` to `target`, replacing it: a clone on APFS, made at once
-/// whatever the size, sharing blocks until either is written.
+/// whatever the size, sharing blocks until either is written. Elsewhere the
+/// copy keeps the source's holes.
 fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
     match std::fs::remove_file(target) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    std::fs::copy(source, target)
-        .map(drop)
+    horizon_emu::host::fs::copy_sparse(source, target)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))
 }
 
@@ -1700,8 +1703,7 @@ fn boot(
     let control = control
         .map(|path| {
             let _ = std::fs::remove_file(&path);
-            std::os::unix::net::UnixListener::bind(&path)
-                .map_err(|error| format!("--control {path}: {error}"))
+            LocalListener::bind(&path).map_err(|error| format!("--control {path}: {error}"))
         })
         .transpose()?;
     let machine = power_up(first_image.take(), true)?;

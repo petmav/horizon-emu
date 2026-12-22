@@ -15,10 +15,10 @@ const FALLBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8
 /// whose address parses (resolv.conf(5); macOS keeps that file in sync with
 /// its DNS configuration), port 53, else [`FALLBACK`]. IPv6 resolvers are
 /// used as-is. Entries with a zone suffix (`fe80::1%en0`) do not parse and
-/// are skipped.
+/// are skipped. Windows has no such file: its own list of servers stands
+/// in ([`crate::host::net::resolver_config`]).
 pub(super) fn host_resolver() -> SocketAddr {
-    std::fs::read_to_string("/etc/resolv.conf")
-        .ok()
+    crate::host::net::resolver_config()
         .and_then(|text| parse_resolv_conf(&text))
         .map_or(FALLBACK, |ip| SocketAddr::new(ip, PORT))
 }
