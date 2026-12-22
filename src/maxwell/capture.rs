@@ -513,11 +513,26 @@ pub struct ReplayCall<'a> {
 
 /// Guest memory rebuilt from a capture: what was read and written so far.
 #[derive(Default)]
-pub struct SparseMemory(Mutex<Shadow>);
+pub struct SparseMemory(Mutex<Shadow>, Mutex<std::collections::BTreeSet<u64>>);
 
 impl SparseMemory {
     pub fn apply(&self, address: u64, data: &[u8]) {
         self.0.lock().unwrap().store(address, data);
+    }
+
+    /// A digest of every page the engines wrote to since the last one, as
+    /// it is now; `None` if there is none. How a renderer splits its writes
+    /// does not show, any byte it leaves different does.
+    pub fn written_digest(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let pages = std::mem::take(&mut *self.1.lock().unwrap());
+        let shadow = self.0.lock().unwrap();
+        let mut digest = Sha256::new();
+        for page in &pages {
+            digest.update(page.to_le_bytes());
+            digest.update(shadow.pages[page].bytes);
+        }
+        (!pages.is_empty()).then(|| digest.finalize().into())
     }
 }
 
@@ -527,6 +542,10 @@ impl GpuMemory for SparseMemory {
     }
 
     fn write(&self, address: u64, data: &[u8]) -> Option<()> {
+        self.1
+            .lock()
+            .unwrap()
+            .extend(spans(address, data.len()).map(|(page, ..)| page));
         self.0.lock().unwrap().store(address, data);
         Some(())
     }
@@ -719,6 +738,50 @@ mod tests {
         }
         if let Err((index, error)) = result {
             panic!("call {index}: {}", error.0);
+        }
+    }
+
+    /// `MAXWELL_REPLAY=<capture> MAXWELL_DIGESTS=<file> cargo test
+    /// --release --lib maxwell::capture::tests::same_bytes -- --ignored
+    /// --nocapture`: replays a capture and digests what each call wrote.
+    /// Without the file, writes it; with it, every call must have written
+    /// the same bytes as in the run that made it. This is how a change that
+    /// is to leave the renderer's results alone is checked: make the file
+    /// before it, run again after it.
+    #[test]
+    #[ignore]
+    fn same_bytes() {
+        let path = std::env::var("MAXWELL_REPLAY").expect("MAXWELL_REPLAY");
+        let file = std::env::var("MAXWELL_DIGESTS").expect("MAXWELL_DIGESTS");
+        let replay = Replay::load(Path::new(&path)).unwrap();
+        let (mut lines, mut index, mut busy) = (Vec::new(), 0, std::time::Duration::ZERO);
+        run(&replay, kind(), None, |call, state, took| {
+            busy += took;
+            if let Some(digest) = state.memory.written_digest() {
+                let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                lines.push(format!(
+                    "{index} channel {} method {:#x} {hex}",
+                    call.channel,
+                    call.method * 4
+                ));
+            }
+            index += 1;
+        })
+        .unwrap_or_else(|(index, error)| panic!("call {index}: {}", error.0));
+        println!("{index} calls, {} wrote memory, {busy:?}", lines.len());
+        match std::fs::read_to_string(&file) {
+            Ok(before) => {
+                let before: Vec<&str> = before.lines().collect();
+                for (now, before) in lines.iter().zip(&before) {
+                    assert_eq!(now, before);
+                }
+                assert_eq!(lines.len(), before.len());
+                println!("the same bytes");
+            }
+            Err(_) => {
+                std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+                println!("digests written");
+            }
         }
     }
 
