@@ -269,6 +269,8 @@ impl TimerPeriod {
         unsafe {
             timeBeginPeriod(1)
         };
+        #[cfg(windows)]
+        refuse_throttling();
         Self
     }
 }
@@ -281,6 +283,38 @@ impl Drop for TimerPeriod {
             timeEndPeriod(1)
         };
     }
+}
+
+/// Windows 11 takes the finer timers back from a program that is not in
+/// front, and may run it at a low clock: the guest then stands still half of
+/// the time. This has it treated alike wherever its window is. Windows that
+/// do not know the request refuse it, and do not throttle so either.
+#[cfg(windows)]
+fn refuse_throttling() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let set = |mask| {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: mask,
+            StateMask: 0,
+        };
+        // SAFETY: the pointer and the size are those of `state`.
+        unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw const state).cast(),
+                size_of_val(&state) as u32,
+            )
+        };
+    };
+    // One at a time: Windows 10 knows only the first.
+    set(PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
+    set(PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);
 }
 
 /// Identifies a vCPU from any thread, for [`VcpuHandle::kick`].

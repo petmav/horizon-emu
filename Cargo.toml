@@ -40,7 +40,7 @@ objc2-metal = "0.3"
 unicorn-sys = { path = "vendor/unicorn" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory", "Win32_System_Threading"] }
 
 # H.264 and gamepads off Apple: Cisco's OpenH264 (BSD-2, built from the
 # bundled source) stands in for VideoToolbox, gilrs for GameController.
