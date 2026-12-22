@@ -5,6 +5,14 @@
 use super::{Level, Texture, Tic, Tsc, Unmodeled, unsupported};
 use crate::maxwell::sampling::{FetchRequest, GatherRequest, Lod, Query, SampleRequest, Target};
 
+/// What a sample reads.
+struct Mips {
+    level: u32,
+    /// The level to blend with, and its share.
+    next: Option<(u32, f32)>,
+    linear: bool,
+}
+
 impl Texture {
     /// The instruction's target must be the texture's; arrayness may
     /// differ: a non-array texture is seen as an array of one layer, and an
@@ -94,16 +102,189 @@ impl Texture {
     pub fn sample(&self, tsc: &Tsc, request: &SampleRequest) -> Result<[f32; 4], Unmodeled> {
         self.validate(request.target, request.array)?;
         let (coords, layer) = self.coordinates(request.coords, request.layer)?;
-        let raw = match request.lod {
+        let raw = self.raw_lod(tsc, request.target, request.coords, request.lod)?;
+        let mips = self.mips(tsc, raw)?;
+        let filtered = |level| {
+            self.filtered(
+                tsc,
+                coords,
+                layer,
+                level,
+                request.offset,
+                request.compare,
+                mips.linear,
+            )
+        };
+        let a = filtered(mips.level)?;
+        let Some((next, fraction)) = mips.next else {
+            return Ok(a);
+        };
+        let b = filtered(next)?;
+        Ok(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction))
+    }
+
+    /// [`sample`](Self::sample) of a 2D texture for the lanes of a quad,
+    /// which share a level of detail.
+    pub fn sample_quad(
+        &self,
+        tsc: &Tsc,
+        coords: &[[f32; 3]; 4],
+        layers: Option<[u32; 4]>,
+        lod: Lod,
+    ) -> Result<[[f32; 4]; 4], Unmodeled> {
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has what the function is compiled for.
+            return unsafe { self.sample_quad_avx2(tsc, coords, layers, lod) };
+        }
+        self.sample_lanes(tsc, coords, layers, lod)
+    }
+
+    /// Compiled for a host that has `floor` as an instruction.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn sample_quad_avx2(
+        &self,
+        tsc: &Tsc,
+        coords: &[[f32; 3]; 4],
+        layers: Option<[u32; 4]>,
+        lod: Lod,
+    ) -> Result<[[f32; 4]; 4], Unmodeled> {
+        self.sample_lanes(tsc, coords, layers, lod)
+    }
+
+    #[inline(always)]
+    pub(super) fn sample_lanes(
+        &self,
+        tsc: &Tsc,
+        coords: &[[f32; 3]; 4],
+        layers: Option<[u32; 4]>,
+        lod: Lod,
+    ) -> Result<[[f32; 4]; 4], Unmodeled> {
+        let mut texels = [[0.; 4]; 4];
+        if self.tic.target != Target::Texture2D || coords.iter().flatten().any(|v| !v.is_finite()) {
+            for (lane, texel) in texels.iter_mut().enumerate() {
+                let layer = layers.map(|layers| layers[lane]);
+                *texel = self.sample(tsc, &SampleRequest::plain(coords[lane], layer, lod))?;
+            }
+            return Ok(texels);
+        }
+        let raw = self.raw_lod(tsc, Target::Texture2D, coords[0], lod)?;
+        let mips = self.mips(tsc, raw)?;
+        for (lane, texel) in texels.iter_mut().enumerate() {
+            let coords = coords[lane];
+            let layer = layers
+                .map_or(0, |layers| layers[lane])
+                .min(self.tic.shape.layers - 1);
+            let a = self.filtered_2d(tsc, coords, layer, mips.level, mips.linear)?;
+            *texel = match mips.next {
+                None => a,
+                Some((next, fraction)) => {
+                    let b = self.filtered_2d(tsc, coords, layer, next, mips.linear)?;
+                    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction)
+                }
+            };
+        }
+        Ok(texels)
+    }
+
+    /// [`filtered`](Self::filtered) of a layer of a 2D texture without
+    /// offset or comparison: the same operations, finding the four texels
+    /// from two columns and two rows where none is of the border.
+    #[inline(always)]
+    fn filtered_2d(
+        &self,
+        tsc: &Tsc,
+        coords: [f32; 3],
+        layer: u32,
+        level: u32,
+        linear: bool,
+    ) -> Result<[f32; 4], Unmodeled> {
+        let m = &self.levels[level as usize];
+        let extents = [m.width, m.height];
+        let normalized = self.tic.normalized && !tsc.force_unnormalized;
+        let mut p = [0i64; 3];
+        let mut frac = [0.; 2];
+        for i in 0..2 {
+            let mut c = coords[i] * if normalized { extents[i] as f32 } else { 1. };
+            if tsc.wrap[i] >= 5 {
+                c = c.abs();
+            }
+            if matches!(tsc.wrap[i], 4 | 7) {
+                c = c.clamp(0., extents[i] as f32);
+            }
+            c += 0. - if linear { 0.5 } else { 0. };
+            let floor = c.floor();
+            p[i] = floor as i64;
+            frac[i] = c - floor;
+        }
+        // The texel at (`x`, `y`), wrapped; `None` for the border.
+        let width = m.width as usize;
+        let texels = &m.texels[layer as usize * width * m.height as usize..];
+        let wrapped =
+            |i: usize, p: i64| wrap(p, i64::from(extents[i]), tsc.wrap[i]).map(|p| p as usize);
+        if !linear {
+            return match (wrapped(0, p[0]), wrapped(1, p[1])) {
+                (Some(x), Some(y)) => Ok(texels[y * width + x]),
+                _ => self.tap(tsc, m, p, layer, None),
+            };
+        }
+        let weights = [
+            (1. - frac[0]) * (1. - frac[1]),
+            frac[0] * (1. - frac[1]),
+            (1. - frac[0]) * frac[1],
+            frac[0] * frac[1],
+        ];
+        let mut result = [0.; 4];
+        let mut add = |weight: f32, c: &[f32; 4]| {
+            if weight != 0. {
+                for i in 0..4 {
+                    result[i] += weight * c[i];
+                }
+            }
+        };
+        let xs = (wrapped(0, p[0]), wrapped(0, p[0].wrapping_add(1)));
+        let ys = (wrapped(1, p[1]), wrapped(1, p[1].wrapping_add(1)));
+        if let ((Some(left), Some(right)), (Some(top), Some(bottom))) = (xs, ys) {
+            let (top, bottom) = (&texels[top * width..], &texels[bottom * width..]);
+            add(weights[0], &top[left]);
+            add(weights[1], &top[right]);
+            add(weights[2], &bottom[left]);
+            add(weights[3], &bottom[right]);
+        } else {
+            for (bits, &weight) in weights.iter().enumerate() {
+                if weight != 0. {
+                    let q = [
+                        p[0].wrapping_add(bits as i64 & 1),
+                        p[1].wrapping_add(bits as i64 >> 1),
+                        0,
+                    ];
+                    add(weight, &self.tap(tsc, m, q, layer, None)?);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// The level of detail before it is clamped.
+    #[inline]
+    fn raw_lod(
+        &self,
+        tsc: &Tsc,
+        target: Target,
+        coords: [f32; 3],
+        lod: Lod,
+    ) -> Result<f32, Unmodeled> {
+        Ok(match lod {
             Lod::Level(level) => level,
             Lod::Derivatives {
                 mut ddx,
                 mut ddy,
                 bias,
             } => {
-                if request.target == Target::Cube {
-                    let (_, face) = cube(request.coords)?;
-                    let (u, v, m) = face_coordinates(request.coords, face);
+                if target == Target::Cube {
+                    let (_, face) = cube(coords)?;
+                    let (u, v, m) = face_coordinates(coords, face);
                     let derivative = |d: [f32; 3]| {
                         let (du, dv, dm) = face_coordinates(d, face);
                         [
@@ -115,7 +296,7 @@ impl Texture {
                     ddx = derivative(ddx);
                     ddy = derivative(ddy);
                 }
-                let l = self.lod(tsc, request.target, ddx, ddy)[1] + bias;
+                let l = self.lod(tsc, target, ddx, ddy)[1] + bias;
                 if tsc.min_filter == 3 && tsc.anisotropy > 1 && l > 0. {
                     let m = &self.levels[self.tic.base_level as usize];
                     let scale = [m.width as f32, m.height as f32, m.depth as f32];
@@ -135,7 +316,12 @@ impl Texture {
                 }
                 l
             }
-        };
+        })
+    }
+
+    /// The levels a sample with the level of detail `raw` reads, and how.
+    #[inline]
+    fn mips(&self, tsc: &Tsc, raw: f32) -> Result<Mips, Unmodeled> {
         if raw.is_nan() {
             return Err(unsupported("TEX LOD", raw));
         }
@@ -154,28 +340,17 @@ impl Texture {
         } else {
             lod.floor() as u32
         };
-        let a = self.filtered(
-            tsc,
-            coords,
-            layer,
-            self.tic.base_level + level,
-            request.offset,
-            request.compare,
+        let single = tsc.mip_filter != 3 || lod.fract() == 0. || integer;
+        Ok(Mips {
+            level: self.tic.base_level + level,
+            next: (!single).then(|| {
+                (
+                    (self.tic.base_level + level + 1).min(self.tic.max_level),
+                    lod.fract(),
+                )
+            }),
             linear,
-        )?;
-        if tsc.mip_filter != 3 || lod.fract() == 0. || integer {
-            return Ok(a);
-        }
-        let b = self.filtered(
-            tsc,
-            coords,
-            layer,
-            (self.tic.base_level + level + 1).min(self.tic.max_level),
-            request.offset,
-            request.compare,
-            linear,
-        )?;
-        Ok(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * lod.fract()))
+        })
     }
 
     /// TIC MIN_LOD_CLAMP is the minimum resident mip. It applies after
@@ -255,7 +430,7 @@ impl Texture {
             let mut weight = 1.;
             for i in 0..dim {
                 if bits & (1 << i) != 0 {
-                    q[i] += 1;
+                    q[i] = q[i].wrapping_add(1);
                     weight *= frac[i];
                 } else {
                     weight *= 1. - frac[i];
@@ -408,7 +583,12 @@ pub fn query_header(tic: &Tic, query: Query) -> Result<[u32; 4], Unmodeled> {
     }
 }
 
-fn wrap(p: i64, n: i64, mode: u32) -> Option<i64> {
+#[inline(always)]
+pub(super) fn wrap(p: i64, n: i64, mode: u32) -> Option<i64> {
+    // Every mode leaves a texel of the image where it is.
+    if (0..n).contains(&p) {
+        return Some(p);
+    }
     match mode {
         0 => Some(p.rem_euclid(n)),
         1 => {

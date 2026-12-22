@@ -33,10 +33,10 @@ pub mod blend;
 pub mod capture;
 pub mod compute;
 pub mod copy;
-pub mod inline;
-mod lru;
 mod float;
 mod host_draw;
+pub mod inline;
+mod lru;
 /// The Metal renderer; where the host has no Metal, a stand-in of which
 /// no renderer exists, so that everything runs in software.
 #[cfg_attr(not(target_os = "macos"), path = "no_metal.rs")]

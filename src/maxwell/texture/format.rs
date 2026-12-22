@@ -160,6 +160,24 @@ pub fn unorm_to_f32(value: u32, bits: u32) -> f32 {
     (f64::from(value) / ((1u64 << bits) - 1) as f64) as f32
 }
 
+/// [`unorm_to_f32`] of the 8-bit codes.
+static UNORM8: [f32; 256] = {
+    let mut table = [0.0; 256];
+    let mut code = 0;
+    while code < 256 {
+        table[code] = (code as f64 / 255.0) as f32;
+        code += 1;
+    }
+    table
+};
+
+/// [`f32_to_unorm`] to 8 bits: a conversion to an integer cuts off the
+/// fraction, as `floor` does of what is not negative, and gives 0 for NaN.
+#[inline(always)]
+fn f32_to_unorm8(value: f32) -> u8 {
+    (f64::from(value.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8
+}
+
 /// SNORM code of `bits` bits (two's complement in the low bits) to float
 /// (D3D11.3 §3.2.3.3).
 #[inline]
@@ -666,6 +684,18 @@ impl ColorFormat {
         }
     }
 
+    /// For the formats of four 8-bit UNORM components, which most targets
+    /// have: the byte each of R, G, B and A is in.
+    #[inline(always)]
+    fn unorm_bytes(self) -> Option<[usize; 4]> {
+        use ColorFormat::*;
+        match self {
+            Rgba8Unorm | Rgba8Srgb => Some([0, 1, 2, 3]),
+            Bgra8Unorm | Bgra8Srgb => Some([2, 1, 0, 3]),
+            _ => None,
+        }
+    }
+
     /// Bytes per pixel.
     pub fn bytes_per_pixel(self) -> u32 {
         self.layout().bytes
@@ -681,7 +711,12 @@ impl ColorFormat {
 
     /// Whether the components are integers: neither blended nor
     /// converted, see the type's documentation.
+    #[inline]
     pub fn is_integer(self) -> bool {
+        self.unorm_bytes().is_none() && self.has_integers()
+    }
+
+    fn has_integers(self) -> bool {
         matches!(self.layout().numeric, Numeric::Uint | Numeric::Sint)
     }
 
@@ -689,7 +724,15 @@ impl ColorFormat {
     /// 1 (alpha; the integer 1 for an integer format), D3D's defaults for
     /// missing components [public: D3D11.3 functional spec §19.1.3.3
     /// "Defaults for Missing Components"].
+    #[inline(always)]
     pub fn read(self, texel: &[u8]) -> [f32; 4] {
+        match self.unorm_bytes() {
+            Some(places) => places.map(|at| UNORM8[usize::from(texel[at])]),
+            None => self.read_fields(texel),
+        }
+    }
+
+    fn read_fields(self, texel: &[u8]) -> [f32; 4] {
         let layout = self.layout();
         let word = load_word(&texel[..layout.bytes as usize]);
         let mut out = [0.0, 0.0, 0.0, 1.0];
@@ -715,7 +758,19 @@ impl ColorFormat {
     }
 
     /// Writes one pixel (D3D11.3 conversions, see the module docs).
+    #[inline(always)]
     pub fn write(self, value: [f32; 4], texel: &mut [u8]) {
+        match self.unorm_bytes() {
+            Some(places) => {
+                for (v, at) in value.into_iter().zip(places) {
+                    texel[at] = f32_to_unorm8(v);
+                }
+            }
+            None => self.write_fields(value, texel),
+        }
+    }
+
+    fn write_fields(self, value: [f32; 4], texel: &mut [u8]) {
         let layout = self.layout();
         let mut word = 0u128;
         let mut put = |raw: u32, shift: u8, bits: u8| {
@@ -1078,6 +1133,45 @@ impl ImageFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_bytes_convert_as_any_fields() {
+        use ColorFormat::*;
+        let floats = (0..=u32::MAX)
+            .step_by(4099)
+            .chain((0..=255u32).flat_map(|code| {
+                // Around each code and each half way between two.
+                let near = |v: f64| {
+                    let bits = (v as f32).to_bits();
+                    bits.saturating_sub(3)..bits + 4
+                };
+                near(f64::from(code) / 255.0).chain(near((f64::from(code) + 0.5) / 255.0))
+            }))
+            .map(f32::from_bits);
+        for value in floats {
+            assert_eq!(
+                u32::from(f32_to_unorm8(value)),
+                f32_to_unorm(value, 8),
+                "{value} {:#x}",
+                value.to_bits()
+            );
+        }
+        for format in [Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb] {
+            assert_eq!(format.is_integer(), format.has_integers());
+            for code in 0..=255u8 {
+                let texel = [code, code ^ 0x5A, code.wrapping_mul(7), !code];
+                let value = format.read(&texel);
+                assert_eq!(
+                    value.map(f32::to_bits),
+                    format.read_fields(&texel).map(f32::to_bits)
+                );
+                let (mut a, mut b) = ([0; 4], [0; 4]);
+                format.write(value, &mut a);
+                format.write_fields(value, &mut b);
+                assert_eq!((a, a), (b, texel));
+            }
+        }
+    }
 
     #[test]
     fn unorm_round_trip_and_rounding() {

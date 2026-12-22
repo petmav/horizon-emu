@@ -4,6 +4,7 @@
 //! Windows), and a frame has many draws.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 /// A piece of work, called by every thread that helps with it.
@@ -62,7 +63,10 @@ fn help(workers: &'static Workers) {
     let mut state = lock(&workers.state);
     loop {
         let Some(work) = state.work.filter(|_| state.wanted > 0) else {
-            state = workers.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = workers
+                .wake
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
             continue;
         };
         state.wanted -= 1;
@@ -103,7 +107,8 @@ pub fn together(threads: usize, work: &Work<'_>) {
         // SAFETY: only the lifetime changes. `Finish` takes the reference
         // away again, and waits for all who have it, before this returns or
         // unwinds.
-        state.work = Some(unsafe { std::mem::transmute::<&Work<'_>, &'static Work<'static>>(work) });
+        state.work =
+            Some(unsafe { std::mem::transmute::<&Work<'_>, &'static Work<'static>>(work) });
         state.wanted = helpers;
         // Of work whose caller panicked itself.
         state.panic = None;
@@ -120,6 +125,21 @@ pub fn together(threads: usize, work: &Work<'_>) {
     }
 }
 
+/// Calls `work` for each of `items`, on up to `threads` threads at once;
+/// they take the items in order.
+pub fn each<T: Send>(threads: usize, items: impl Iterator<Item = T>, work: impl Fn(T) + Sync) {
+    // Only the counter is shared; no thread waits for another's item.
+    let items: Vec<Mutex<Option<T>>> = items.map(|item| Mutex::new(Some(item))).collect();
+    let next = AtomicUsize::new(0);
+    together(threads.min(items.len()), &|| {
+        while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Some(item) = lock(item).take() {
+                work(item);
+            }
+        }
+    });
+}
+
 struct Finish(&'static Workers);
 
 impl Drop for Finish {
@@ -128,15 +148,17 @@ impl Drop for Finish {
         state.work = None;
         state.wanted = 0;
         while state.running > 0 {
-            state = self.0.done.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = self
+                .0
+                .done
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
     #[test]
@@ -145,15 +167,9 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     for round in 0..500 {
-                        let (next, sum) = (AtomicUsize::new(0), AtomicUsize::new(0));
-                        together(1 + round % 9, &|| {
-                            loop {
-                                let item = next.fetch_add(1, Ordering::Relaxed);
-                                if item >= 100 {
-                                    break;
-                                }
-                                sum.fetch_add(item, Ordering::Relaxed);
-                            }
+                        let sum = AtomicUsize::new(0);
+                        each(1 + round % 9, 0..100, |item| {
+                            sum.fetch_add(item, Ordering::Relaxed);
                         });
                         assert_eq!(sum.into_inner(), 4950);
                     }

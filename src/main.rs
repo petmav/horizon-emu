@@ -299,8 +299,11 @@ options:
   --renderer NAME     draw the GPU's 3D work with `metal` (the host GPU,
                       on macOS, the default when there is a device; what it
                       cannot do falls back to software per draw) or
-                      `software` (the reference, the default without a Metal
-                      device and the only one on other hosts)
+                      `software` (the default without a Metal device and on
+                      other hosts). For analysis, `reference` is `software`
+                      with every pixel instruction interpreted, slowly;
+                      `checked` runs both on every quad of pixels and stops
+                      the draw if a bit of what they give differs
   --gpu-capture FILE  record every GPU channel's method calls and the guest
                       memory its engines read, for replay
                       (horizon_emu::maxwell::capture)
@@ -1346,7 +1349,15 @@ fn boot(
                 keys = KeySet::load(Path::new(value()?)).map_err(|error| error.to_string())?
             }
             "--renderer" => match value()?.as_str() {
-                "software" => maxwell::select_renderer(maxwell::RendererKind::Software),
+                name @ ("software" | "reference" | "checked") => {
+                    use maxwell::shader::{Shading, select_shading};
+                    maxwell::select_renderer(maxwell::RendererKind::Software);
+                    select_shading(match name {
+                        "software" => Shading::Prepared,
+                        "reference" => Shading::Interpreted,
+                        _ => Shading::Checked,
+                    });
+                }
                 "metal" => {
                     if !maxwell::metal::available() {
                         return Err("--renderer metal: no Metal device".into());

@@ -7,8 +7,8 @@
 //! denote. The netlist's initial state uses the Direct3D encoding (op 1
 //! ADD, source 2 ONE, destination 1 ZERO; nvservices netlist region 7).
 
-use super::float;
 use super::Unmodeled;
+use super::float;
 
 /// A blend factor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,78 +130,93 @@ pub struct Inputs {
     pub zero_times_anything_is_zero: bool,
 }
 
-fn factor(factor: Factor, inputs: &Inputs, component: usize) -> f32 {
-    let source = inputs.source;
-    let destination = inputs.destination;
-    let constant = inputs.constant;
-    let source1 = inputs.source1;
+/// The factor of each component.
+#[inline(always)]
+fn factors(factor: Factor, inputs: &Inputs) -> [f32; 4] {
+    let Inputs {
+        source,
+        source1,
+        destination,
+        constant,
+        ..
+    } = *inputs;
+    let one_minus = |v: [f32; 4]| v.map(|v| 1.0 - v);
     match factor {
-        Factor::Zero => 0.0,
-        Factor::One => 1.0,
-        Factor::SourceColor => source[component],
-        Factor::OneMinusSourceColor => 1.0 - source[component],
-        Factor::SourceAlpha => source[3],
-        Factor::OneMinusSourceAlpha => 1.0 - source[3],
-        Factor::DestinationAlpha => destination[3],
-        Factor::OneMinusDestinationAlpha => 1.0 - destination[3],
-        Factor::DestinationColor => destination[component],
-        Factor::OneMinusDestinationColor => 1.0 - destination[component],
+        Factor::Zero => [0.0; 4],
+        Factor::One => [1.0; 4],
+        Factor::SourceColor => source,
+        Factor::OneMinusSourceColor => one_minus(source),
+        Factor::SourceAlpha => [source[3]; 4],
+        Factor::OneMinusSourceAlpha => [1.0 - source[3]; 4],
+        Factor::DestinationAlpha => [destination[3]; 4],
+        Factor::OneMinusDestinationAlpha => [1.0 - destination[3]; 4],
+        Factor::DestinationColor => destination,
+        Factor::OneMinusDestinationColor => one_minus(destination),
         // f = min(As, 1 - Ad) for RGB, 1 for alpha (OpenGL/Direct3D).
         Factor::SourceAlphaSaturate => {
-            if component == 3 {
-                1.0
-            } else {
-                source[3].min(1.0 - destination[3])
-            }
+            let f = source[3].min(1.0 - destination[3]);
+            [f, f, f, 1.0]
         }
-        Factor::ConstantColor => constant[component],
-        Factor::OneMinusConstantColor => 1.0 - constant[component],
-        Factor::ConstantAlpha => constant[3],
-        Factor::OneMinusConstantAlpha => 1.0 - constant[3],
-        Factor::Source1Color => source1[component],
-        Factor::OneMinusSource1Color => 1.0 - source1[component],
-        Factor::Source1Alpha => source1[3],
-        Factor::OneMinusSource1Alpha => 1.0 - source1[3],
+        Factor::ConstantColor => constant,
+        Factor::OneMinusConstantColor => one_minus(constant),
+        Factor::ConstantAlpha => [constant[3]; 4],
+        Factor::OneMinusConstantAlpha => [1.0 - constant[3]; 4],
+        Factor::Source1Color => source1,
+        Factor::OneMinusSource1Color => one_minus(source1),
+        Factor::Source1Alpha => [source1[3]; 4],
+        Factor::OneMinusSource1Alpha => [1.0 - source1[3]; 4],
     }
 }
 
-fn combine(op: Operation, s: f32, sf: f32, d: f32, df: f32, zero_rule: bool) -> f32 {
-    let mul = |a: f32, b: f32| {
-        if zero_rule && (a == 0.0 || b == 0.0) {
-            0.0
-        } else {
-            a * b
-        }
+/// All components blended by one operation and pair of factors.
+#[inline(always)]
+fn combine(op: Operation, source: Factor, destination: Factor, inputs: &Inputs) -> [f32; 4] {
+    let (s, d) = (inputs.source, inputs.destination);
+    let zero_rule = inputs.zero_times_anything_is_zero;
+    let scaled = |v: [f32; 4], f: [f32; 4]| -> [f32; 4] {
+        std::array::from_fn(|i| {
+            if zero_rule && (v[i] == 0.0 || f[i] == 0.0) {
+                0.0
+            } else {
+                v[i] * f[i]
+            }
+        })
+    };
+    let factored = || {
+        (
+            scaled(s, factors(source, inputs)),
+            scaled(d, factors(destination, inputs)),
+        )
     };
     match op {
-        Operation::Add => mul(s, sf) + mul(d, df),
-        Operation::Subtract => mul(s, sf) - mul(d, df),
-        Operation::ReverseSubtract => mul(d, df) - mul(s, sf),
+        Operation::Add => {
+            let (s, d) = factored();
+            std::array::from_fn(|i| s[i] + d[i])
+        }
+        Operation::Subtract => {
+            let (s, d) = factored();
+            std::array::from_fn(|i| s[i] - d[i])
+        }
+        Operation::ReverseSubtract => {
+            let (s, d) = factored();
+            std::array::from_fn(|i| d[i] - s[i])
+        }
         // Min and max ignore the factors (OpenGL/Direct3D).
-        Operation::Min => float::min(s, d),
-        Operation::Max => float::max(s, d),
+        Operation::Min => std::array::from_fn(|i| float::min(s[i], d[i])),
+        Operation::Max => std::array::from_fn(|i| float::max(s[i], d[i])),
     }
 }
 
 impl Blend {
     /// The blended color, before conversion to the target format (which
     /// clamps normalized formats).
+    #[inline(always)]
     pub fn apply(&self, inputs: &Inputs) -> [f32; 4] {
-        let mut out = [0.0; 4];
-        for (component, value) in out.iter_mut().enumerate() {
-            let (op, source, destination) = if component == 3 {
-                (self.alpha_op, self.alpha_source, self.alpha_destination)
-            } else {
-                (self.color_op, self.color_source, self.color_destination)
-            };
-            *value = combine(
-                op,
-                inputs.source[component],
-                factor(source, inputs, component),
-                inputs.destination[component],
-                factor(destination, inputs, component),
-                inputs.zero_times_anything_is_zero,
-            );
+        let color = (self.color_op, self.color_source, self.color_destination);
+        let alpha = (self.alpha_op, self.alpha_source, self.alpha_destination);
+        let mut out = combine(color.0, color.1, color.2, inputs);
+        if alpha != color {
+            out[3] = combine(alpha.0, alpha.1, alpha.2, inputs)[3];
         }
         out
     }
@@ -290,5 +305,126 @@ mod tests {
         let b = blend(Factor::Source1Alpha, Factor::Zero, Operation::Add);
         assert!(b.dual_source());
         assert_eq!(b.apply(&dual), [0.5; 4]);
+    }
+
+    // The definition by component that `Blend::apply` computes together.
+    fn factor(factor: Factor, inputs: &Inputs, component: usize) -> f32 {
+        let source = inputs.source;
+        let destination = inputs.destination;
+        let constant = inputs.constant;
+        let source1 = inputs.source1;
+        match factor {
+            Factor::Zero => 0.0,
+            Factor::One => 1.0,
+            Factor::SourceColor => source[component],
+            Factor::OneMinusSourceColor => 1.0 - source[component],
+            Factor::SourceAlpha => source[3],
+            Factor::OneMinusSourceAlpha => 1.0 - source[3],
+            Factor::DestinationAlpha => destination[3],
+            Factor::OneMinusDestinationAlpha => 1.0 - destination[3],
+            Factor::DestinationColor => destination[component],
+            Factor::OneMinusDestinationColor => 1.0 - destination[component],
+            // f = min(As, 1 - Ad) for RGB, 1 for alpha (OpenGL/Direct3D).
+            Factor::SourceAlphaSaturate => {
+                if component == 3 {
+                    1.0
+                } else {
+                    source[3].min(1.0 - destination[3])
+                }
+            }
+            Factor::ConstantColor => constant[component],
+            Factor::OneMinusConstantColor => 1.0 - constant[component],
+            Factor::ConstantAlpha => constant[3],
+            Factor::OneMinusConstantAlpha => 1.0 - constant[3],
+            Factor::Source1Color => source1[component],
+            Factor::OneMinusSource1Color => 1.0 - source1[component],
+            Factor::Source1Alpha => source1[3],
+            Factor::OneMinusSource1Alpha => 1.0 - source1[3],
+        }
+    }
+
+    fn combine(op: Operation, s: f32, sf: f32, d: f32, df: f32, zero_rule: bool) -> f32 {
+        let mul = |a: f32, b: f32| {
+            if zero_rule && (a == 0.0 || b == 0.0) {
+                0.0
+            } else {
+                a * b
+            }
+        };
+        match op {
+            Operation::Add => mul(s, sf) + mul(d, df),
+            Operation::Subtract => mul(s, sf) - mul(d, df),
+            Operation::ReverseSubtract => mul(d, df) - mul(s, sf),
+            // Min and max ignore the factors (OpenGL/Direct3D).
+            Operation::Min => float::min(s, d),
+            Operation::Max => float::max(s, d),
+        }
+    }
+
+    #[test]
+    fn components_together_as_one_by_one() {
+        let random = &mut crate::maxwell::shader::tests::Random(7);
+        let mut coefficients: Vec<Factor> = Vec::new();
+        for factor in (0..0x1_0000).filter_map(|raw| Factor::from_raw(raw).ok()) {
+            if !coefficients.contains(&factor) {
+                coefficients.push(factor);
+            }
+        }
+        assert_eq!(coefficients.len(), 19);
+        let mut pick = {
+            let random = &mut crate::maxwell::shader::tests::Random(8);
+            let picks: Vec<u64> = (0..1_000_000).map(|_| random.next() >> 32).collect();
+            let mut at = 0;
+            move |n: usize| {
+                at = (at + 1) % picks.len();
+                picks[at] as usize % n
+            }
+        };
+        for _ in 0..200_000 {
+            let mut op = || Operation::from_raw(1 + pick(5) as u32).unwrap();
+            let (color_op, alpha_op) = (op(), op());
+            let mut factor_of = || coefficients[pick(coefficients.len())];
+            let mut blend = Blend {
+                color_op,
+                color_source: factor_of(),
+                color_destination: factor_of(),
+                alpha_op,
+                alpha_source: factor_of(),
+                alpha_destination: factor_of(),
+            };
+            if pick(2) == 0 {
+                blend.alpha_op = blend.color_op;
+                blend.alpha_source = blend.color_source;
+                blend.alpha_destination = blend.color_destination;
+            }
+            let mut color = || std::array::from_fn(|_| random.float());
+            let inputs = Inputs {
+                source: color(),
+                source1: color(),
+                destination: color(),
+                constant: color(),
+                zero_times_anything_is_zero: pick(2) == 0,
+            };
+            let out = blend.apply(&inputs);
+            for (i, &value) in out.iter().enumerate() {
+                let (op, source, destination) = match i {
+                    3 => (blend.alpha_op, blend.alpha_source, blend.alpha_destination),
+                    _ => (blend.color_op, blend.color_source, blend.color_destination),
+                };
+                let expected = combine(
+                    op,
+                    inputs.source[i],
+                    factor(source, &inputs, i),
+                    inputs.destination[i],
+                    factor(destination, &inputs, i),
+                    inputs.zero_times_anything_is_zero,
+                );
+                // Which NaN comes of two is the compiler's choice in both.
+                assert!(
+                    value.to_bits() == expected.to_bits() || value.is_nan() && expected.is_nan(),
+                    "{blend:?} {inputs:?} component {i}: {value} {expected}"
+                );
+            }
+        }
     }
 }

@@ -55,6 +55,22 @@ pub struct SampleRequest {
     pub compare: Option<f32>,
 }
 
+impl SampleRequest {
+    /// A sample of a 2D texture, or of a layer of an array of them,
+    /// without offset or comparison.
+    pub fn plain(coords: [f32; 3], layer: Option<u32>, lod: Lod) -> SampleRequest {
+        SampleRequest {
+            target: Target::Texture2D,
+            array: layer.is_some(),
+            coords,
+            layer: layer.unwrap_or(0),
+            lod,
+            offset: [0; 3],
+            compare: None,
+        }
+    }
+}
+
 /// An unfiltered texel fetch (`TLD`, `TLDS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchRequest {
@@ -97,6 +113,23 @@ pub enum Query {
 /// it to TIC/TSC entries.
 pub trait TextureUnit {
     fn sample(&self, handle: u32, request: &SampleRequest) -> Result<[f32; 4], Unmodeled>;
+    /// Samples a 2D texture at the coordinates of a quad's four lanes, each
+    /// in its layer: what [`sample`](Self::sample) gives for one after the
+    /// other.
+    fn sample_quad(
+        &self,
+        handle: u32,
+        coords: &[[f32; 3]; 4],
+        layers: Option<[u32; 4]>,
+        lod: Lod,
+    ) -> Result<[[f32; 4]; 4], Unmodeled> {
+        let mut texels = [[0.0; 4]; 4];
+        for (lane, texel) in texels.iter_mut().enumerate() {
+            let layer = layers.map(|layers| layers[lane]);
+            *texel = self.sample(handle, &SampleRequest::plain(coords[lane], layer, lod))?;
+        }
+        Ok(texels)
+    }
     fn fetch(&self, handle: u32, request: &FetchRequest) -> Result<[f32; 4], Unmodeled>;
     fn gather(&self, handle: u32, request: &GatherRequest) -> Result<[f32; 4], Unmodeled>;
     fn query(&self, handle: u32, query: Query) -> Result<[u32; 4], Unmodeled>;

@@ -673,6 +673,14 @@ mod tests {
     fn kind() -> super::super::RendererKind {
         match std::env::var("MAXWELL_RENDERER").as_deref() {
             Ok("metal") => super::super::RendererKind::Metal,
+            Ok(name @ ("reference" | "checked")) => {
+                use super::super::shader::{Shading, select_shading};
+                select_shading(match name {
+                    "reference" => Shading::Interpreted,
+                    _ => Shading::Checked,
+                });
+                super::super::RendererKind::Software
+            }
             _ => super::super::RendererKind::Software,
         }
     }
@@ -768,7 +776,9 @@ mod tests {
             index += 1;
         })
         .unwrap_or_else(|(index, error)| panic!("call {index}: {}", error.0));
+        let [prepared, interpreted] = super::super::shader::prepared_draws();
         println!("{index} calls, {} wrote memory, {busy:?}", lines.len());
+        println!("calls, of which {prepared} draws prepared, {interpreted} not");
         match std::fs::read_to_string(&file) {
             Ok(before) => {
                 let before: Vec<&str> = before.lines().collect();

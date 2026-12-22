@@ -128,7 +128,12 @@ pub enum Element {
 /// added), or a vertex fetched at the index plus `base_vertex`
 /// (`SET_GLOBAL_BASE_VERTEX_INDEX`) whose ID is the index plus `id_base`
 /// (`SET_VERTEX_ID_BASE`).
-pub fn indexed_element(index: u32, restart: Option<u32>, base_vertex: u32, id_base: u32) -> Element {
+pub fn indexed_element(
+    index: u32,
+    restart: Option<u32>,
+    base_vertex: u32,
+    id_base: u32,
+) -> Element {
     if restart == Some(index) {
         Element::Restart
     } else {
@@ -205,9 +210,7 @@ pub struct Batch {
 impl Batch {
     /// Elements in the batch.
     pub fn len(&self) -> usize {
-        self.run
-            .as_ref()
-            .map_or(self.elements.len(), IndexRun::len)
+        self.run.as_ref().map_or(self.elements.len(), IndexRun::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1356,7 +1359,11 @@ type IndexedGeometry<'a> = (
 /// elements are listed instead: a topology other than triangles,
 /// primitive restart, one-byte indices (Metal has none), or a fetch index
 /// past 2^32.
-fn indexed_geometry(topology: Topology, run: &IndexRun, rotate: bool) -> Option<IndexedGeometry<'_>> {
+fn indexed_geometry(
+    topology: Topology,
+    run: &IndexRun,
+    rotate: bool,
+) -> Option<IndexedGeometry<'_>> {
     use super::metal::{NativeIndices, NativeVertices};
     if !matches!(topology, Topology::Triangles) || run.restart.is_some() {
         return None;
@@ -1618,7 +1625,11 @@ fn native(
             return fall_back("vertex streams past 4 GiB");
         };
         stream_bytes.resize(offset + length, 0);
-        if context.memory.read(start, &mut stream_bytes[offset..]).is_none() {
+        if context
+            .memory
+            .read(start, &mut stream_bytes[offset..])
+            .is_none()
+        {
             return fall_back("vertex fetch from unmapped memory");
         }
         streams.push(NativeStream {
@@ -2094,8 +2105,18 @@ fn rasterize(
         None => None,
     };
 
+    let shading = shader::shading();
+    let prepared = match shading {
+        shader::Shading::Interpreted => None,
+        _ => {
+            let unit = textures.unit();
+            shader::Prepared::new(pixel, &env(&pixel_buffers, &unit, r, context.memory))
+        }
+    };
     let backend = Backend {
         program: pixel,
+        prepared,
+        shading,
         colors: &colors,
         depth: depth.map(|(_, d)| d),
         alpha_test,
@@ -2139,17 +2160,10 @@ fn rasterize(
         run(&mut groups)?;
     } else {
         let chunk = groups.len().div_ceil(threads * 4).max(1);
-        let work = std::sync::Mutex::new(groups.chunks_mut(chunk));
         let failed = std::sync::Mutex::new(None);
-        super::workers::together(threads, &|| {
-            loop {
-                let Some(slice) = work.lock().unwrap().next() else {
-                    break;
-                };
-                if let Err(error) = run(slice) {
-                    failed.lock().unwrap().get_or_insert(error);
-                    break;
-                }
+        super::workers::each(threads, groups.chunks_mut(chunk), |slice| {
+            if let Err(error) = run(slice) {
+                failed.lock().unwrap().get_or_insert(error);
             }
         });
         if let Some(error) = failed.into_inner().unwrap() {
@@ -2862,9 +2876,7 @@ fn native_point(
     fragments: &Fragments,
 ) -> Result<(f32, bool), &'static str> {
     let control = r.get(SET_ATTRIBUTE_POINT_SIZE);
-    if control & 1 != 0
-        && (control >> 4 & 0xFF != 0 || vertex.header().vtg_output_used(0x6C / 4))
-    {
+    if control & 1 != 0 && (control >> 4 & 0xFF != 0 || vertex.header().vtg_output_used(0x6C / 4)) {
         return Err("size from the vertex program");
     }
     if [0x2E0 / 4, 0x2E4 / 4]

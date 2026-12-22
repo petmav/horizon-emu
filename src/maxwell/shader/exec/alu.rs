@@ -3,9 +3,11 @@
 use super::*;
 use crate::maxwell::float;
 
+#[inline]
 pub(super) fn saturate(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
 }
+#[inline]
 pub(super) fn flush(v: f32, enabled: bool) -> f32 {
     if enabled && v.is_subnormal() {
         0.0f32.copysign(v)
@@ -13,6 +15,7 @@ pub(super) fn flush(v: f32, enabled: bool) -> f32 {
         v
     }
 }
+#[inline]
 fn modify(v: f32, abs: bool, neg: bool) -> f32 {
     let v = if abs { v.abs() } else { v };
     if neg { -v } else { v }
@@ -34,6 +37,7 @@ pub(super) fn round_f64(v: f64, mode: u32) -> f32 {
         r
     }
 }
+#[inline(always)]
 pub(super) fn compare(a: f32, b: f32, c: u32) -> bool {
     let nan = a.is_nan() || b.is_nan();
     match c {
@@ -72,13 +76,112 @@ fn icmp(a: u32, b: u32, c: u32, signed: bool) -> bool {
         _ => true,
     }
 }
-fn boolean(a: bool, b: bool, op: u32) -> bool {
+#[inline(always)]
+pub(super) fn boolean(a: bool, b: bool, op: u32) -> bool {
     match op {
         0 => a && b,
         1 => a || b,
         _ => a ^ b,
     }
 }
+/// `FADD` and `FADD32I` (`wide`) of the word `w`, before saturation.
+#[inline]
+pub(super) fn fadd(w: u64, wide: bool, a: f32, b: f32) -> f32 {
+    let ftz = bit(w, if wide { 55 } else { 44 });
+    let x = flush(
+        modify(
+            a,
+            bit(w, if wide { 54 } else { 46 }),
+            bit(w, if wide { 56 } else { 48 }),
+        ),
+        ftz,
+    );
+    let y = flush(
+        modify(
+            b,
+            bit(w, if wide { 57 } else { 49 }),
+            bit(w, if wide { 53 } else { 45 }),
+        ),
+        ftz,
+    );
+    flush(float::nan(x + y, &[x, y]), ftz)
+}
+
+/// `FMUL` and `FMUL32I` (`wide`) of the word `w`, before saturation.
+#[inline]
+pub(super) fn fmul(w: u64, wide: bool, a: f32, b: f32) -> f32 {
+    let round = if wide { 0 } else { bits(w, 39, 2) };
+    let mode = bits(w, if wide { 53 } else { 44 }, 2);
+    let scale = if wide { 0 } else { bits(w, 41, 3) };
+    let x = flush(modify(a, false, !wide && bit(w, 48)), mode == 1);
+    let y = flush(b, mode == 1);
+    let v = if mode == 2 && (x == 0.0 || y == 0.0) {
+        f64::from(f32::from_bits((x.to_bits() ^ y.to_bits()) & 0x80000000))
+    } else {
+        f64::from(x) * f64::from(y)
+    };
+    let scale = [1.0, 0.5, 0.25, 0.125, 8.0, 4.0, 2.0][scale as usize];
+    flush(float::nan(round_f64(v * scale, round), &[x, y]), mode == 1)
+}
+
+/// `FFMA` and `FFMA32I` (`wide`) of the word `w`, before saturation.
+#[inline]
+pub(super) fn ffma(w: u64, wide: bool, a: f32, b: f32, c: f32) -> f32 {
+    let mode = bits(w, 53, 2);
+    let x = flush(
+        modify(a, false, bit(w, if wide { 56 } else { 48 })),
+        mode == 1,
+    );
+    let y = flush(b, mode == 1);
+    let z = flush(
+        modify(c, false, bit(w, if wide { 57 } else { 49 })),
+        mode == 1,
+    );
+    flush(
+        if mode == 2 && (x == 0.0 || y == 0.0) {
+            z
+        } else {
+            float::mul_add(x, y, z)
+        },
+        mode == 1,
+    )
+}
+
+/// `MUFU` of the word `w`, before saturation; `None` for a suboperation
+/// that is not modeled.
+#[inline]
+pub(super) fn mufu(w: u64, a: f32) -> Option<f32> {
+    let x = modify(a, bit(w, 46), bit(w, 48));
+    let v = match bits(w, 20, 4) {
+        0 => x.cos(),
+        1 => x.sin(),
+        2 => x.exp2(),
+        3 => x.log2(),
+        4 => x.recip(),
+        5 => x.sqrt().recip(),
+        8 => x.sqrt(),
+        _ => return None,
+    };
+    Some(float::nan(v, &[x]))
+}
+
+/// The value `IPA` gives at (`x`, `y`), before saturation: of a plane, or
+/// of an input that is `constant` its base, times the factor `by`.
+#[inline]
+pub(super) fn interpolate(plane: &Plane, constant: bool, x: f32, y: f32, by: Option<f32>) -> f32 {
+    let add = |a: f32, b: f32| float::nan(a + b, &[a, b]);
+    let multiply = |a: f32, b: f32| float::nan(a * b, &[a, b]);
+    let value = if constant {
+        plane.base
+    } else {
+        add(
+            add(plane.base, multiply(plane.dx, x)),
+            multiply(plane.dy, y),
+        )
+    };
+    by.map_or(value, |by| multiply(value, by))
+}
+
 /// The operation of an instruction, whatever the form of its operands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -206,7 +309,13 @@ impl<const L: usize> Machine<'_, L> {
                     m.require(mask == 15, "partial quad mask")?;
                     b
                 }
-                Name::Fadd | Name::Fmul | Name::Ffma | Name::Fmnmx | Name::Fadd32i | Name::Fmul32i | Name::Ffma32i => {
+                Name::Fadd
+                | Name::Fmul
+                | Name::Ffma
+                | Name::Fmnmx
+                | Name::Fadd32i
+                | Name::Fmul32i
+                | Name::Ffma32i => {
                     let wide = form == Form::Imm32;
                     let mut sat = bit(w, if wide { 55 } else { 50 });
                     cc = bit(w, if wide { 52 } else { 47 });
@@ -215,79 +324,26 @@ impl<const L: usize> Machine<'_, L> {
                             if !wide {
                                 m.require(bits(w, 39, 2) == 0, "rounding mode")?;
                             }
-                            let ftz = bit(w, if wide { 55 } else { 44 });
                             sat = if wide { false } else { sat };
-                            let x = flush(
-                                modify(
-                                    af,
-                                    bit(w, if wide { 54 } else { 46 }),
-                                    bit(w, if wide { 56 } else { 48 }),
-                                ),
-                                ftz,
-                            );
-                            let y = flush(
-                                modify(
-                                    bf,
-                                    bit(w, if wide { 57 } else { 49 }),
-                                    bit(w, if wide { 53 } else { 45 }),
-                                ),
-                                ftz,
-                            );
-                            flush(float::nan(x + y, &[x, y]), ftz)
+                            fadd(w, wide, af, bf)
                         }
                         Name::Fmul | Name::Fmul32i => {
-                            let round = if wide { 0 } else { bits(w, 39, 2) };
                             let mode = bits(w, if wide { 53 } else { 44 }, 2);
                             m.require(mode <= 2, "FMZ encoding")?;
-                            let scale = if wide { 0 } else { bits(w, 41, 3) };
-                            m.require(scale < 7, "scale")?;
-                            let x = flush(modify(af, false, !wide && bit(w, 48)), mode == 1);
-                            let y = flush(bf, mode == 1);
-                            let v = if mode == 2 && (x == 0.0 || y == 0.0) {
-                                f64::from(f32::from_bits((x.to_bits() ^ y.to_bits()) & 0x80000000))
-                            } else {
-                                f64::from(x) * f64::from(y)
-                            };
-                            flush(
-                                float::nan(
-                                    round_f64(
-                                        v * [1.0, 0.5, 0.25, 0.125, 8.0, 4.0, 2.0]
-                                            [scale as usize],
-                                        round,
-                                    ),
-                                    &[x, y],
-                                ),
-                                mode == 1,
-                            )
+                            m.require(wide || bits(w, 41, 3) < 7, "scale")?;
+                            fmul(w, wide, af, bf)
                         }
                         Name::Ffma | Name::Ffma32i => {
                             if !wide {
                                 m.require(bits(w, 51, 2) == 0, "rounding mode")?;
                             }
-                            let mode = bits(w, 53, 2);
-                            m.require(mode <= 2, "FMZ encoding")?;
+                            m.require(bits(w, 53, 2) <= 2, "FMZ encoding")?;
                             let c = if wide {
                                 m.rf(l, rd)
                             } else {
                                 f32::from_bits(m.c(l, form)?)
                             };
-                            let x = flush(
-                                modify(af, false, bit(w, if wide { 56 } else { 48 })),
-                                mode == 1,
-                            );
-                            let y = flush(bf, mode == 1);
-                            let z = flush(
-                                modify(c, false, bit(w, if wide { 57 } else { 49 })),
-                                mode == 1,
-                            );
-                            flush(
-                                if mode == 2 && (x == 0.0 || y == 0.0) {
-                                    z
-                                } else {
-                                    float::mul_add(x, y, z)
-                                },
-                                mode == 1,
-                            )
+                            ffma(w, wide, af, bf, c)
                         }
                         _ => {
                             sat = false;
@@ -304,18 +360,9 @@ impl<const L: usize> Machine<'_, L> {
                     (if sat { saturate(v) } else { v }).to_bits()
                 }
                 Name::Mufu => {
-                    let x = modify(af, bit(w, 46), bit(w, 48));
-                    let v = match bits(w, 20, 4) {
-                        0 => x.cos(),
-                        1 => x.sin(),
-                        2 => x.exp2(),
-                        3 => x.log2(),
-                        4 => x.recip(),
-                        5 => x.sqrt().recip(),
-                        8 => x.sqrt(),
-                        v => return m.fail(&format!("suboperation {v}")),
+                    let Some(v) = mufu(w, af) else {
+                        return m.fail(&format!("suboperation {}", bits(w, 20, 4)));
                     };
-                    let v = float::nan(v, &[x]);
                     (if bit(w, 50) { saturate(v) } else { v }).to_bits()
                 }
                 // RRO is a range-reduction hint: CPU transcendental operations perform

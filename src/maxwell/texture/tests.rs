@@ -595,3 +595,132 @@ fn decode_matches_reference() {
         "{decoded} decoded, {refused} refused"
     );
 }
+
+/// The quad path against one sample at a time, over sampler states, sizes,
+/// layers, levels and coordinates in and far out of the image.
+#[test]
+fn quads_sample_as_lanes_do() {
+    let random = &mut crate::maxwell::shader::tests::Random(3);
+    let (mut same, mut refused) = (0, 0);
+    for _ in 0..4_000 {
+        let size = |random: &mut crate::maxwell::shader::tests::Random| {
+            [1, 2, 3, 7, 16, 33][random.below(6) as usize]
+        };
+        let (width, height) = (size(random), size(random));
+        let mut tic = Tic::parse(descriptor(8, width, height)).unwrap();
+        tic.shape.layers = 1 + random.below(3) as u32;
+        tic.max_level = random.below(4) as u32;
+        tic.base_level = random.below(u64::from(tic.max_level) + 1) as u32;
+        tic.normalized = random.below(4) != 0;
+        tic.border_size = if random.below(8) == 0 { 0 } else { 7 };
+        let levels = (0..=tic.max_level)
+            .map(|level| {
+                let (width, height) = ((width >> level).max(1), (height >> level).max(1));
+                let count = width * height * tic.shape.layers;
+                // Texels of a few textures are not all numbers.
+                let odd = random.below(4) == 0;
+                let mut value = || match odd {
+                    true => random.float(),
+                    false => random.below(256) as f32 / 255.0,
+                };
+                Level {
+                    width,
+                    height,
+                    depth: 1,
+                    texels: (0..count)
+                        .map(|_| std::array::from_fn(|_| value()))
+                        .collect(),
+                }
+            })
+            .collect();
+        let texture = Texture { tic, levels };
+        let mut tsc = sampler();
+        tsc.wrap = std::array::from_fn(|_| random.below(8) as u32);
+        tsc.mag_linear = random.below(3) != 0;
+        tsc.min_filter = 1 + random.below(2) as u32;
+        tsc.mip_filter = 1 + random.below(3) as u32;
+        tsc.lod_bias = random.below(5) as f32 / 2.0 - 1.0;
+        tsc.min_lod = random.below(3) as f32 / 2.0;
+        tsc.max_lod = tsc.min_lod + random.below(7) as f32 / 2.0;
+        tsc.force_unnormalized = random.below(8) == 0;
+        tsc.border = std::array::from_fn(|_| random.below(256) as f32 / 255.0);
+        for _ in 0..12 {
+            let range = [1.0, 1.0, 4.0, 40.0, 1e12, 1e30][random.below(6) as usize];
+            let mut at =
+                |low: f32, span: f32| low + span * (random.below(1 << 20) as f32 / 1048576.0);
+            let base = [at(-0.3 * range, 1.6 * range), at(-0.3 * range, 1.6 * range)];
+            let step = [at(-0.2, 0.4), at(-0.2, 0.4), at(-0.2, 0.4), at(-0.2, 0.4)];
+            let mut coords: [[f32; 3]; 4] = std::array::from_fn(|l| {
+                let (x, y) = ((l & 1) as f32, (l >> 1) as f32);
+                [
+                    base[0] + step[0] * x + step[1] * y,
+                    base[1] + step[2] * x + step[3] * y,
+                    0.0,
+                ]
+            });
+            if random.below(40) == 0 {
+                coords[random.below(4) as usize][random.below(2) as usize] = random.float();
+            }
+            let lod = match random.below(3) {
+                0 => Lod::Level(random.below(9) as f32 / 2.0 - 1.0),
+                _ => Lod::Derivatives {
+                    ddx: std::array::from_fn(|i| coords[1][i] - coords[0][i]),
+                    ddy: std::array::from_fn(|i| coords[2][i] - coords[0][i]),
+                    bias: 0.0,
+                },
+            };
+            let layers =
+                (random.below(2) == 0).then(|| std::array::from_fn(|_| random.below(5) as u32));
+            let lanes: Result<Vec<[f32; 4]>, Unmodeled> = (0..4)
+                .map(|l| {
+                    let layer = layers.map(|layers| layers[l]);
+                    texture.sample(&tsc, &SampleRequest::plain(coords[l], layer, lod))
+                })
+                .collect();
+            let least = texture.sample_lanes(&tsc, &coords, layers, lod);
+            let quad = texture.sample_quad(&tsc, &coords, layers, lod);
+            match (lanes, least, quad) {
+                (Ok(lanes), Ok(least), Ok(quad)) => {
+                    for l in 0..4 {
+                        for i in 0..4 {
+                            let [a, b, c] = [lanes[l][i], least[l][i], quad[l][i]];
+                            assert!(
+                                a.to_bits() == b.to_bits() && a.to_bits() == c.to_bits()
+                                    || a.is_nan() && b.is_nan() && c.is_nan(),
+                                "{coords:?} {lod:?} {layers:?} {tsc:?}: {a} {b} {c}"
+                            );
+                        }
+                    }
+                    same += 1;
+                }
+                (Err(_), Err(_), Err(_)) => refused += 1,
+                (a, b, c) => panic!("{:?} {:?} {:?}", a.is_ok(), b.is_ok(), c.is_ok()),
+            }
+        }
+    }
+    println!("{same} quads the same, {refused} refused");
+    assert!(same > 30_000, "{same} {refused}");
+}
+
+/// Texels of the image are found first; that is what each mode gives.
+#[test]
+fn wrapping_leaves_the_image_alone() {
+    for n in [1i64, 2, 3, 8, 100] {
+        for p in 0..n {
+            let mirrored = p.rem_euclid(2 * n);
+            assert_eq!(p.rem_euclid(n), p);
+            assert_eq!(
+                if mirrored < n {
+                    mirrored
+                } else {
+                    2 * n - 1 - mirrored
+                },
+                p
+            );
+            assert_eq!(p.clamp(0, n - 1), p);
+            for mode in 0..8 {
+                assert_eq!(filtering::wrap(p, n, mode), Some(p));
+            }
+        }
+    }
+}

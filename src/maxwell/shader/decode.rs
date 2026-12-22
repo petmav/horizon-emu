@@ -312,7 +312,7 @@ pub enum Op {
 }
 
 /// `(top 14 bits pattern, op)`, MSB first; `x` is a wildcard.
-const TABLE: &[(&str, Op)] = &[
+pub(super) const TABLE: &[(&str, Op)] = &[
     ("1110111110100x", Op::Al2p),
     ("1110111111011x", Op::Ald),
     ("1110111111110x", Op::Ast),

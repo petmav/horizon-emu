@@ -18,9 +18,9 @@
 //! as the 20-bit float immediate is of a float. Only rounding to nearest
 //! even is modeled for the arithmetic; the narrowing `F2F` rounds in any
 //! direction.
-use crate::maxwell::float;
 use super::alu::{flush, round_f64, saturate};
 use super::*;
+use crate::maxwell::float;
 
 /// The double in registers `index`, `index + 1`.
 fn pair<const L: usize>(m: &Machine<'_, L>, lane: usize, index: u32) -> f64 {
@@ -91,7 +91,9 @@ impl<const L: usize> Machine<'_, L> {
             Op::DsetR => (Name::Dset, Form::R),
             Op::DsetI => (Name::Dset, Form::F),
             Op::DsetC => (Name::Dset, Form::C),
-            Op::F2fR | Op::F2fI | Op::F2fC if bits(self.word, 8, 2) == 3 || bits(self.word, 10, 2) == 3 => {
+            Op::F2fR | Op::F2fI | Op::F2fC
+                if bits(self.word, 8, 2) == 3 || bits(self.word, 10, 2) == 3 =>
+            {
                 let form = match self.op {
                     Op::F2fR => Form::R,
                     Op::F2fI => Form::F,
@@ -186,7 +188,10 @@ impl<const L: usize> Machine<'_, L> {
     fn f2f_double(&mut self, active: Mask, form: Form) -> Result<bool, Unmodeled> {
         let w = self.word;
         let (destination, source) = (bits(w, 8, 2), bits(w, 10, 2));
-        self.require(matches!(destination, 2 | 3) && matches!(source, 2 | 3), "half precision side")?;
+        self.require(
+            matches!(destination, 2 | 3) && matches!(source, 2 | 3),
+            "half precision side",
+        )?;
         self.require(!bit(w, 41), "high half")?;
         let rd = bits(w, 0, 8);
         if destination == 3 {
@@ -239,8 +244,9 @@ impl<const L: usize> Machine<'_, L> {
 
     /// The condition code's zero and sign flags, carry and overflow kept.
     fn set_cc(&mut self, lane: usize, zero: bool, negative: bool) {
-        self.lanes[lane].cc =
-            (self.lanes[lane].cc & (CC_C | CC_O)) | (u8::from(zero) * CC_Z) | (u8::from(negative) * CC_S);
+        self.lanes[lane].cc = (self.lanes[lane].cc & (CC_C | CC_O))
+            | (u8::from(zero) * CC_Z)
+            | (u8::from(negative) * CC_S);
     }
 }
 

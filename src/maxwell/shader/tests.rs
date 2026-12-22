@@ -177,7 +177,7 @@ fn environment(textures: &Textures) -> Env<'_> {
 }
 /// Programs from instruction encodings.
 /// The scheduling word is deliberately zero: it does not affect values.
-fn assembled(words: &[u64]) -> Program {
+pub(in crate::maxwell) fn assembled(words: &[u64]) -> Program {
     let mut header = [0; 0x50];
     header[..4].copy_from_slice(&0x1402u32.to_le_bytes());
     header[0x48] = 15;
@@ -200,7 +200,7 @@ fn with_header(header: &[u8; 0x50], words: &[u64]) -> Program {
     bytes.extend_from_slice(&[0; 32]);
     Program::from_bytes(&bytes).unwrap()
 }
-fn mov(rd: u64, v: u32) -> u64 {
+pub(in crate::maxwell) fn mov(rd: u64, v: u32) -> u64 {
     0x010000000007f000 | (u64::from(v) << 20) | rd
 }
 fn fragment(program: &Program, env: &Env<'_>, planes: &[Plane; 256]) -> Quad<'static> {
@@ -651,4 +651,294 @@ fn vertex_reads_of_inactive_attributes_refuse_when_executed() {
     let output = run(&[ald(0, 0x9c, 0xff), store, EXIT], 1 << 2).unwrap();
     assert_eq!(output.0[0x80 / 4], 7);
     run(&[ald(0, 0xa0, 0xff) | NEVER, EXIT], 1 << 2).unwrap();
+}
+
+/// A repeatable sequence of numbers (xorshift64*).
+pub(in crate::maxwell) struct Random(pub u64);
+impl Random {
+    pub(in crate::maxwell) fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    pub(in crate::maxwell) fn below(&mut self, n: u64) -> u64 {
+        (self.next() >> 32) % n
+    }
+    /// Mostly ordinary numbers; also zeros, denormals, infinities and NaNs
+    /// of both kinds and signs.
+    pub(in crate::maxwell) fn float(&mut self) -> f32 {
+        let sign = (self.below(2) as u32) << 31;
+        let small = self.below(1 << 23) as u32;
+        f32::from_bits(
+            sign | match self.below(20) {
+                0 => 0,
+                1 => small,
+                2 => 0x7F80_0000,
+                3 => 0x7FC0_0000 | small,
+                4 => 0x7F80_0001 | small,
+                5 => 0x3F80_0000,
+                6 => (self.below(255) as u32) << 23 | small,
+                7 => 0x0080_0000 | small,
+                _ => (0x7B + self.below(9) as u32) << 23 | small,
+            },
+        )
+    }
+}
+
+/// Texels made of what is asked for, so that a difference in a request
+/// shows.
+struct Hashed;
+impl TextureUnit for Hashed {
+    fn sample(&self, h: u32, r: &SampleRequest) -> Result<[f32; 4], Unmodeled> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if r.coords[0].is_infinite() {
+            return Err(Unmodeled("test coordinates".into()));
+        }
+        let mut hasher = DefaultHasher::new();
+        format!("{h} {:?} {} {}", r.target, r.array, r.layer).hash(&mut hasher);
+        r.coords.map(f32::to_bits).hash(&mut hasher);
+        match r.lod {
+            Lod::Level(level) => level.to_bits().hash(&mut hasher),
+            Lod::Derivatives { ddx, ddy, bias } => {
+                // Which NaN a difference of two gives is the compiler's
+                // choice; a texture refuses either.
+                let bits = |v: f32| if v.is_nan() { 0 } else { v.to_bits() };
+                (ddx.map(bits), ddy.map(bits), bits(bias)).hash(&mut hasher);
+            }
+        }
+        let mut random = Random(hasher.finish() | 1);
+        Ok(std::array::from_fn(|_| random.float()))
+    }
+    fn fetch(&self, _: u32, _: &FetchRequest) -> Result<[f32; 4], Unmodeled> {
+        Err(Unmodeled("test unexpected fetch".into()))
+    }
+    fn gather(&self, _: u32, _: &GatherRequest) -> Result<[f32; 4], Unmodeled> {
+        Err(Unmodeled("test unexpected gather".into()))
+    }
+    fn query(&self, _: u32, _: Query) -> Result<[u32; 4], Unmodeled> {
+        Err(Unmodeled("test unexpected query".into()))
+    }
+    fn lod(&self, _: u32, _: Target, _: [f32; 3], _: [f32; 3]) -> Result<[f32; 2], Unmodeled> {
+        Err(Unmodeled("test unexpected lod".into()))
+    }
+}
+
+/// Runs a prepared program as the rasterizer does, compiled for the
+/// host's own instructions and for the least there are.
+fn run_prepared(
+    prepared: &Prepared,
+    values: &mut Values<'_>,
+    env: &Env<'_>,
+    quad: &mut Quad<'_>,
+    own: bool,
+) -> Result<bool, Unmodeled> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2,fma")]
+        fn run(
+            prepared: &Prepared,
+            values: &mut Values<'_>,
+            env: &Env<'_>,
+            quad: &mut Quad<'_>,
+        ) -> Result<bool, Unmodeled> {
+            prepared.run(values, env, quad)
+        }
+        if own && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: the processor has what the function is compiled for.
+            return unsafe { run(prepared, values, env, quad) };
+        }
+    }
+    let _ = own;
+    prepared.run(values, env, quad)
+}
+
+/// Random programs of the instructions prepared programs have, on awkward
+/// numbers: what a prepared program puts out is what the interpreter does,
+/// bit for bit.
+#[test]
+fn prepared_programs_give_what_the_interpreter_gives() {
+    use decode::Op::{self, *};
+    const OPS: &[Op] = &[
+        MovR, MovI, MovC, Mov32i, FaddR, FaddI, FaddC, Fadd32i, FmulR, FmulI, FmulC, Fmul32i,
+        FfmaR, FfmaI, FfmaC, FfmaRc, Ffma32i, FmnmxR, FmnmxI, FmnmxC, FsetR, FsetI, FsetC, FsetpR,
+        FsetpI, FsetpC, Mufu, Ipa, Texs, Kil, Exit, Bra, IaddR, IaddI, IaddC, Iadd32i, IscaddR,
+        IscaddI, IscaddC, Iscadd32i, LopR, LopI, LopC, Lop32i, ShlR, ShlI, ShlC, ShrR, ShrI, ShrC,
+        ShfLR, ShfLI, ShfRR, ShfRI, SelR, SelI, SelC, IsetR, IsetI, IsetC, IsetpR, IsetpI, IsetpC,
+        F2iR, F2iI, F2iC, I2fR, I2fI, I2fC, I2iR, I2iI, I2iC, F2fR, F2fI, F2fC, RroR, RroI, RroC,
+        BfiR, BfiI, BfiC, BfiRc, BfeR, BfeI, BfeC, IcmpR, IcmpI, IcmpC, IcmpRc, Iadd3R, Iadd3I,
+        Iadd3C, Lop3R, Lop3I, Lop3C, XmadR, XmadI, XmadC, XmadRc, ImnmxR, ImnmxI, ImnmxC, ImulR,
+        ImulI, ImulC, Ldc,
+    ];
+    let random = &mut Random(0x5EED);
+    let buffers: Vec<Vec<u8>> = (0..18)
+        .map(|_| {
+            (0..32)
+                .flat_map(|_| match random.below(3) {
+                    0 => (random.below(40) as u32).to_le_bytes(),
+                    _ => random.float().to_le_bytes(),
+                })
+                .collect()
+        })
+        .collect();
+    let env = Env {
+        const_buffers: std::array::from_fn(|slot| ConstantBuffer {
+            data: &buffers[slot],
+            size: 128,
+        }),
+        textures: &Hashed,
+        texture_buffer_index: 2,
+        memory: &Memory,
+        y_direction: 1.0,
+    };
+    // Per instruction, words the interpreter accepts.
+    let patterns: Vec<(&str, Op)> = OPS
+        .iter()
+        .map(|op| *decode::TABLE.iter().find(|(_, o)| o == op).expect("an op"))
+        .collect();
+    let planes = |random: &mut Random| -> Box<[Plane; 256]> {
+        let flat = random.below(3) == 0;
+        Box::new(std::array::from_fn(|_| Plane {
+            dx: if flat { 0.0 } else { random.float() },
+            dy: if flat { 0.0 } else { random.float() },
+            base: random.float(),
+        }))
+    };
+    let ordinary = Box::new(
+        [Plane {
+            dx: 0.0,
+            dy: 0.0,
+            base: 0.5,
+        }; 256],
+    );
+    fn quad<'a>(planes: &'a [Plane; 256], random: &mut Random) -> Quad<'a> {
+        Quad {
+            planes,
+            x: 2 * random.below(640) as u32,
+            y: 2 * random.below(360) as u32,
+            covered: std::array::from_fn(|_| random.below(4) != 0),
+            centroids: std::array::from_fn(|_| {
+                [0.25, 0.75].map(|v| v + random.below(3) as f32 / 8.0)
+            }),
+            front_facing: true,
+            outputs: [FragmentOutput::default(); 4],
+        }
+    }
+    let mut words: Vec<Vec<u64>> = Vec::new();
+    for &(pattern, op) in &patterns {
+        let mut accepted = Vec::new();
+        for _ in 0..20_000 {
+            let mut w = random.next();
+            // Fields that are rarely anything else.
+            if random.below(2) == 0 {
+                w &= !(0x7F << 41);
+            }
+            for (i, bit) in pattern.bytes().enumerate() {
+                match bit {
+                    b'0' => w &= !(1 << (63 - i)),
+                    b'1' => w |= 1 << (63 - i),
+                    _ => {}
+                }
+            }
+            // Few registers and predicates, so that one uses another's.
+            w = (w & !0xFFFF) | random.below(8) << 8 | random.below(8);
+            w = (w & !(0xF << 16)) | 7 << 16;
+            let form = format!("{op:?}");
+            if form.ends_with('R') && !form.starts_with("Sh") || matches!(op, Ipa | Texs) {
+                w = (w & !(0xFF << 20)) | random.below(8) << 20;
+            }
+            if form.ends_with('C') && op != Ldc || form.ends_with("Rc") {
+                w = (w & !(0x7_FFFF << 20)) | random.below(32) << 20 | random.below(3) << 34;
+            }
+            match op {
+                Texs => w = (w & !(0xFF << 28)) | [255, 4, 6][random.below(3) as usize] << 28,
+                Ipa => w |= 0xFF << 39 | 7 << 47,
+                Mov32i => w |= 0xF << 12,
+                // Their formats are where others have operand A.
+                F2iR | F2iI | F2iC | I2fR | I2fI | I2fC | I2iR | I2iI | I2iC | F2fR | F2fI
+                | F2fC => {
+                    w |= random.below(256) << 8;
+                }
+                Exit | Kil | Bra => w = (w & !0xFF) | 15,
+                Ldc => w = (w & !(0xFFFF << 20 | 7 << 44)) | random.below(32) << 22 | 255 << 8,
+                _ => {}
+            }
+            if op == Bra {
+                accepted.push(w & !(0xFF_FFFF << 20));
+                break;
+            }
+            let program = assembled(&[w, 0xE300_0000_0007_000F]);
+            let mut q = quad(&ordinary, random);
+            if program.run_fragment(&env, &mut q).is_ok() {
+                accepted.push(w);
+            }
+            if accepted.len() == 40 {
+                break;
+            }
+        }
+        assert!(!accepted.is_empty(), "no {op:?} is accepted");
+        words.push(accepted);
+    }
+    let (mut same, mut left, mut whole) = (0u32, 0u32, 0u32);
+    for round in 0..300_000 {
+        let length = 2 + random.below(22) as usize;
+        let mut program: Vec<u64> = (0..length)
+            .map(|at| {
+                // The common ones more often.
+                let of = [words.len() as u64, 29, 32][random.below(3) as usize];
+                let op = random.below(of);
+                let mut w =
+                    words[op as usize][random.below(words[op as usize].len() as u64) as usize];
+                if random.below(4) == 0 {
+                    w = (w & !(0xF << 16)) | random.below(16) << 16;
+                }
+                if patterns[op as usize].1 == Bra {
+                    // Forward, over scheduling words too.
+                    let pc = |at: usize| (at + at / 3 + 1) as u64 * 8;
+                    let to = at + 1 + random.below((length - at) as u64) as usize;
+                    w |= (pc(to) - pc(at) - 8) << 20;
+                }
+                w
+            })
+            .collect();
+        program.push(0xE300_0000_0007_000F);
+        let program = assembled(&program);
+        let Some(prepared) = Prepared::new(&program, &env) else {
+            continue;
+        };
+        whole += 1;
+        let mut values = prepared.values(&program, &env);
+        for own in [false, true] {
+            let planes = planes(random);
+            for _ in 0..3 {
+                let mut a = quad(&planes, random);
+                let mut b = Quad { ..a };
+                let ran = run_prepared(&prepared, &mut values, &env, &mut a, own);
+                let expected = program.run_fragment(&env, &mut b);
+                match ran {
+                    Ok(true) => {
+                        let expected = expected.map_err(|e| e.0);
+                        assert_eq!(expected, Ok(()), "round {round}");
+                        assert!(
+                            same_outputs(&a.outputs, &b.outputs),
+                            "round {round}: {:?}\n{:?}\n{prepared:#?}",
+                            a.outputs,
+                            b.outputs
+                        );
+                        same += 1;
+                    }
+                    Ok(false) => left += 1,
+                    Err(e) => {
+                        assert_eq!(expected.map_err(|e| e.0), Err(e.0), "round {round}");
+                        left += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{whole} programs, {same} quads the same, {left} left to the interpreter");
+    assert!(
+        same > 300_000,
+        "{whole} programs, {same} quads, {left} left"
+    );
 }

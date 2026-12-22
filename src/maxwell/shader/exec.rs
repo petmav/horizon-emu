@@ -128,6 +128,7 @@
 mod alu;
 mod double;
 mod integer;
+pub(super) mod prepared;
 mod tex;
 mod texture_vector;
 mod video;
@@ -867,6 +868,11 @@ impl<'a, const L: usize> Machine<'a, L> {
         if active == 0 {
             return Ok(());
         }
+        self.execute(active)
+    }
+
+    /// Executes the instruction for the lanes in `active`.
+    fn execute(&mut self, active: Mask) -> Result<(), Unmodeled> {
         if self.execute_double(active)? {
             return Ok(());
         }
@@ -1480,7 +1486,9 @@ impl<'a, const L: usize> Machine<'a, L> {
                 format_args!("unaligned address {address:#x}"),
             )?;
             let value = m.r(lane, source);
-            let _update = UPDATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _update = UPDATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut bytes = [0u8; 4];
             if m.env.memory.read(address, &mut bytes).is_none() {
                 return m.fail(&format!("atomic update of unmapped {address:#x}"));
@@ -1743,14 +1751,8 @@ impl<'a, const L: usize> Machine<'a, L> {
             };
             let px = (x + (lane as u32 & 1)) as f32 + ox;
             let py = (y + (lane as u32 >> 1)) as f32 + oy;
-            let mut value = if mode == 2 {
-                plane.base
-            } else {
-                plane.base + plane.dx * px + plane.dy * py
-            };
-            if mode == 1 {
-                value *= m.rf(lane, rb);
-            }
+            let by = (mode == 1).then(|| m.rf(lane, rb));
+            let mut value = alu::interpolate(&plane, mode == 2, px, py, by);
             if sat {
                 value = alu::saturate(value);
             }

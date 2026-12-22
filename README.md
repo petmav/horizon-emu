@@ -79,7 +79,7 @@ Commands: `boot`, `power-on`, `restore`, `info`, `format-emmc`, `install-boot`, 
 | Option | Does |
 | --- | --- |
 | `--window` | Show the screen; keyboard, mouse and gamepads drive the console |
-| `--renderer metal\|software` | Pick the 3D renderer (Metal by default) |
+| `--renderer metal\|software\|reference\|checked` | Pick the 3D renderer (Metal by default where there is a device, else software). `reference` interprets every pixel instruction; `checked` runs that and `software` together and refuses a draw if one bit differs |
 | `--wifi-ssid NAME` | Put an access point with internet access in range |
 | `--joycons` / `--pro-controller` / `--amiibo` | Attach controllers and NFC tags |
 | `--gamecard FILE` / `--gamecard-research` | Put a card image in the game card slot; run the slot's chip with a research trust chain that `sign-gamecard` signs images for |

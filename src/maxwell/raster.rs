@@ -21,7 +21,9 @@ use super::Unmodeled;
 use super::blend::{Blend, Inputs};
 use super::multisample::Samples;
 use super::pipeline::Multisample;
-use super::shader::{Env, FragmentOutput, Plane, Program, Quad};
+use super::shader::{
+    Env, FragmentOutput, Plane, Prepared, Program, Quad, Shading, Values, same_outputs,
+};
 use super::surface::{BAND_ROWS, Band, Rect};
 use super::texture::format::{ColorFormat, DepthFormat, linear_to_srgb, srgb_to_linear};
 
@@ -257,6 +259,10 @@ impl DepthOutput {
 /// Everything fragment processing of one draw needs besides the bands.
 pub struct Backend<'a> {
     pub program: &'a Program,
+    /// The program prepared for this draw, if it is one that can be.
+    pub prepared: Option<Prepared>,
+    /// How it is to run.
+    pub shading: Shading,
     pub colors: &'a [ColorOutput],
     pub depth: Option<DepthOutput>,
     /// The alpha test: output 0 alpha must pass `compare` against the
@@ -514,6 +520,32 @@ impl Triangle {
         })
     }
 
+    /// The edge functions of [`covers_at`](Self::covers_at) at `position`
+    /// of pixel (`x`, `y`), a point being inside where none is negative,
+    /// and what one pixel right and one down add to each.
+    #[inline]
+    fn edge_functions(&self, x: u32, y: u32, position: [u8; 2]) -> [[i64; 3]; 3] {
+        let p = [
+            (i64::from(x) << SUBPIXEL_BITS) + (i64::from(position[0]) << (SUBPIXEL_BITS - 4)),
+            (i64::from(y) << SUBPIXEL_BITS) + (i64::from(position[1]) << (SUBPIXEL_BITS - 4)),
+        ];
+        let ends = |edge: usize| (self.vertices[edge], self.vertices[(edge + 1) % 3]);
+        [
+            std::array::from_fn(|edge| {
+                let (a, b) = ends(edge);
+                orient(a, b, p) + self.bias[edge]
+            }),
+            std::array::from_fn(|edge| {
+                let (a, b) = ends(edge);
+                (a[1] - b[1]) << SUBPIXEL_BITS
+            }),
+            std::array::from_fn(|edge| {
+                let (a, b) = ends(edge);
+                (b[0] - a[0]) << SUBPIXEL_BITS
+            }),
+        ]
+    }
+
     /// The largest magnitude of the depth plane at the snapped vertices.
     pub fn max_depth(&self) -> f32 {
         self.vertices
@@ -600,6 +632,35 @@ pub fn rasterize(
     triangles: &[Triangle],
     bands: &mut BandSet<'_>,
 ) -> Result<(), Unmodeled> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: the processor has what the function is compiled for.
+        return unsafe { rasterize_avx2(backend, env, triangles, bands) };
+    }
+    rasterize_bands(backend, env, triangles, bands)
+}
+
+/// Compiled for a host with wider registers and a fused multiply-add,
+/// which is a call otherwise. The operations and their results are the
+/// same: the compiler neither reorders nor fuses what is not written so.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn rasterize_avx2(
+    backend: &Backend<'_>,
+    env: &Env<'_>,
+    triangles: &[Triangle],
+    bands: &mut BandSet<'_>,
+) -> Result<(), Unmodeled> {
+    rasterize_bands(backend, env, triangles, bands)
+}
+
+#[inline(always)]
+fn rasterize_bands(
+    backend: &Backend<'_>,
+    env: &Env<'_>,
+    triangles: &[Triangle],
+    bands: &mut BandSet<'_>,
+) -> Result<(), Unmodeled> {
     let Some(y0) = bands
         .colors
         .first()
@@ -616,6 +677,10 @@ pub fn rasterize(
         x1: u32::MAX,
         y1: (y0 + BAND_ROWS) >> ly,
     };
+    let mut values = backend
+        .prepared
+        .as_ref()
+        .map(|prepared| prepared.values(backend.program, env));
     let mut passed = Passed {
         total: backend.passed,
         count: 0,
@@ -628,17 +693,42 @@ pub fn rasterize(
         // Quads are aligned to even coordinates.
         let mut qy = area.y0 & !1;
         while qy < area.y1 {
+            // Lanes of the quads in this row, and of this quad, that are
+            // in the area.
+            let rows = if qy < area.y0 { 0b1100 } else { 0b1111 }
+                & if qy + 1 >= area.y1 { 0b0011 } else { 0b1111 };
             let mut qx = area.x0 & !1;
+            let mut edges = (samples.count() == 1)
+                .then(|| triangle.edge_functions(qx, qy, samples.positions[0]));
             while qx < area.x1 {
+                let lanes = rows
+                    & if qx < area.x0 { 0b1010 } else { 0b1111 }
+                    & if qx + 1 >= area.x1 { 0b0101 } else { 0b1111 };
                 let mut coverage = [0u16; 4];
-                for (lane, mask) in coverage.iter_mut().enumerate() {
-                    let x = qx + (lane as u32 & 1);
-                    let y = qy + (lane as u32 >> 1);
-                    if x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1 {
-                        *mask = triangle.coverage(x, y, samples);
+                if let Some([at, right, down]) = &mut edges {
+                    // The sign bit of each is set where a point is outside.
+                    let mut outside = [0i64; 4];
+                    for edge in 0..3 {
+                        let (e, right, down) = (at[edge], right[edge], down[edge]);
+                        outside[0] |= e;
+                        outside[1] |= e.wrapping_add(right);
+                        outside[2] |= e.wrapping_add(down);
+                        outside[3] |= e.wrapping_add(right).wrapping_add(down);
+                        at[edge] = e.wrapping_add(right.wrapping_mul(2));
+                    }
+                    for (lane, mask) in coverage.iter_mut().enumerate() {
+                        *mask = u16::from(lanes & (1 << lane) != 0 && outside[lane] >= 0);
+                    }
+                } else {
+                    for (lane, mask) in coverage.iter_mut().enumerate() {
+                        if lanes & (1 << lane) != 0 {
+                            let x = qx + (lane as u32 & 1);
+                            let y = qy + (lane as u32 >> 1);
+                            *mask = triangle.coverage(x, y, samples);
+                        }
                     }
                 }
-                if coverage.iter().any(|&c| c != 0) {
+                if coverage != [0; 4] {
                     shade_quad(
                         backend,
                         env,
@@ -647,6 +737,7 @@ pub fn rasterize(
                         qy,
                         coverage,
                         bands,
+                        &mut values,
                         &mut passed.count,
                     )?;
                 }
@@ -656,6 +747,33 @@ pub fn rasterize(
         }
     }
     Ok(())
+}
+
+/// Runs the draw's program for `quad` (see [`Shading`]).
+#[inline(always)]
+fn run_program(
+    backend: &Backend<'_>,
+    env: &Env<'_>,
+    values: &mut Option<Values<'_>>,
+    quad: &mut Quad<'_>,
+) -> Result<(), Unmodeled> {
+    if let (Some(prepared), Some(values)) = (&backend.prepared, values)
+        && prepared.run(values, env, quad)?
+    {
+        if backend.shading == Shading::Checked {
+            let outputs = quad.outputs;
+            backend.program.run_fragment(env, quad)?;
+            if !same_outputs(&outputs, &quad.outputs) {
+                return Err(Unmodeled(format!(
+                    "shader: prepared program gives {outputs:?}, interpreted {:?}, for the quad \
+                     at ({}, {})",
+                    quad.outputs, quad.x, quad.y
+                )));
+            }
+        }
+        return Ok(());
+    }
+    backend.program.run_fragment(env, quad)
 }
 
 /// The samples of some bands that passed, added to the draw's at the end:
@@ -678,6 +796,7 @@ impl Drop for Passed<'_> {
 /// through the stencil and depth tests and blending into its texel. Adds
 /// the samples that pass to `passed`.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn shade_quad(
     backend: &Backend<'_>,
     env: &Env<'_>,
@@ -686,6 +805,7 @@ fn shade_quad(
     y: u32,
     coverage: [u16; 4],
     bands: &mut BandSet<'_>,
+    values: &mut Option<Values<'_>>,
     passed: &mut u64,
 ) -> Result<(), Unmodeled> {
     let samples = &backend.multisample.samples;
@@ -696,47 +816,48 @@ fn shade_quad(
     // wrote one); the stencil buffer is updated by the operation the
     // outcome selects, a fragment failing either test writes no color
     // (OpenGL 4.6 core, 17.3.3-17.3.4). A passing sample is counted.
-    let mut test = |bands: &mut BandSet<'_>, px: u32, py: u32, sample: usize, fragment: Option<f32>| {
-        let [cx, cy] = samples.cell(sample);
-        let (tx, ty) = (px << lx | cx, py << ly | cy);
-        if let (Some(depth), Some(band)) = (backend.depth, bands.depth.as_mut()) {
-            let [ox, oy] = if multisample.center_depth {
-                [0.5, 0.5]
-            } else {
-                samples.offset(sample)
-            };
-            let incoming = fragment
-                .unwrap_or_else(|| evaluate(&triangle.depth, px as f32 + ox, py as f32 + oy));
-            let incoming = incoming.clamp(depth.clamp.0, depth.clamp.1);
-            let texel = band.pixel_mut(tx, ty);
-            let stencil = depth.stencil.map(|stencil| {
-                let face = *stencil.face(triangle.front_facing);
-                let stored = depth.format.read_stencil(texel).unwrap_or(0);
-                (face, stored, face.test(stored))
-            });
-            let stencil_passed = stencil.is_none_or(|(_, _, passed)| passed);
-            let depth_passed =
-                stencil_passed && depth.compare.test(incoming, depth.format.read_depth(texel));
-            if let Some((face, stored, _)) = stencil {
-                let op = if !stencil_passed {
-                    face.fail
-                } else if !depth_passed {
-                    face.depth_fail
+    let mut test =
+        |bands: &mut BandSet<'_>, px: u32, py: u32, sample: usize, fragment: Option<f32>| {
+            let [cx, cy] = samples.cell(sample);
+            let (tx, ty) = (px << lx | cx, py << ly | cy);
+            if let (Some(depth), Some(band)) = (backend.depth, bands.depth.as_mut()) {
+                let [ox, oy] = if multisample.center_depth {
+                    [0.5, 0.5]
                 } else {
-                    face.pass
+                    samples.offset(sample)
                 };
-                depth.format.write_stencil(face.update(op, stored), texel);
+                let incoming = fragment
+                    .unwrap_or_else(|| evaluate(&triangle.depth, px as f32 + ox, py as f32 + oy));
+                let incoming = incoming.clamp(depth.clamp.0, depth.clamp.1);
+                let texel = band.pixel_mut(tx, ty);
+                let stencil = depth.stencil.map(|stencil| {
+                    let face = *stencil.face(triangle.front_facing);
+                    let stored = depth.format.read_stencil(texel).unwrap_or(0);
+                    (face, stored, face.test(stored))
+                });
+                let stencil_passed = stencil.is_none_or(|(_, _, passed)| passed);
+                let depth_passed =
+                    stencil_passed && depth.compare.test(incoming, depth.format.read_depth(texel));
+                if let Some((face, stored, _)) = stencil {
+                    let op = if !stencil_passed {
+                        face.fail
+                    } else if !depth_passed {
+                        face.depth_fail
+                    } else {
+                        face.pass
+                    };
+                    depth.format.write_stencil(face.update(op, stored), texel);
+                }
+                if !depth_passed {
+                    return false;
+                }
+                if depth.write {
+                    depth.format.write_depth(incoming, texel);
+                }
             }
-            if !depth_passed {
-                return false;
-            }
-            if depth.write {
-                depth.format.write_depth(incoming, texel);
-            }
-        }
-        *passed += 1;
-        true
-    };
+            *passed += 1;
+            true
+        };
     // Tests mandated early: the samples that pass are the fragment's.
     let early = backend.depth.is_some_and(|depth| depth.early) && bands.depth.is_some();
     let mut coverage = coverage;
@@ -763,7 +884,7 @@ fn shade_quad(
         front_facing: triangle.front_facing,
         outputs: [FragmentOutput::default(); 4],
     };
-    backend.program.run_fragment(env, &mut quad)?;
+    run_program(backend, env, values, &mut quad)?;
     for (lane, output) in quad.outputs.iter().enumerate() {
         if coverage[lane] == 0 || output.discarded {
             continue;
@@ -777,13 +898,16 @@ fn shade_quad(
         if multisample.alpha_to_coverage {
             mask &= alpha_coverage(samples, output.colors[0][3]);
         }
-        let mut output = *output;
-        if multisample.alpha_to_one {
-            for color in &mut output.colors {
+        let mut opaque;
+        let output = if multisample.alpha_to_one {
+            opaque = *output;
+            for color in &mut opaque.colors {
                 color[3] = 1.0;
             }
-        }
-        let output = &output;
+            &opaque
+        } else {
+            output
+        };
         let px = x + (lane as u32 & 1);
         let py = y + (lane as u32 >> 1);
         for sample in (0..samples.count()).filter(|&s| mask & (1 << s) != 0) {
@@ -801,6 +925,7 @@ fn shade_quad(
     Ok(())
 }
 
+#[inline(always)]
 fn write_color(
     color: &ColorOutput,
     backend: &Backend<'_>,
@@ -846,4 +971,153 @@ fn write_color(
         }
     }
     color.format.write(value, texel);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maxwell::sampling::{
+        FetchRequest, GatherRequest, Lod, Query, SampleRequest, Target, TextureUnit,
+    };
+    use crate::maxwell::shader::ConstantBuffer;
+    use crate::maxwell::shader::tests::{Random, assembled, mov};
+    use crate::maxwell::surface::{Layout, Surface, Window};
+
+    struct Nothing;
+    impl TextureUnit for Nothing {
+        fn sample(&self, _: u32, _: &SampleRequest) -> Result<[f32; 4], Unmodeled> {
+            unreachable!()
+        }
+        fn fetch(&self, _: u32, _: &FetchRequest) -> Result<[f32; 4], Unmodeled> {
+            unreachable!()
+        }
+        fn gather(&self, _: u32, _: &GatherRequest) -> Result<[f32; 4], Unmodeled> {
+            unreachable!()
+        }
+        fn query(&self, _: u32, _: Query) -> Result<[u32; 4], Unmodeled> {
+            unreachable!()
+        }
+        fn lod(&self, _: u32, _: Target, _: [f32; 3], _: [f32; 3]) -> Result<[f32; 2], Unmodeled> {
+            unreachable!("{:?}", Lod::Level(0.0))
+        }
+    }
+    impl crate::maxwell::GpuMemory for Nothing {
+        fn read(&self, _: u64, _: &mut [u8]) -> Option<()> {
+            None
+        }
+        fn write(&self, _: u64, _: &[u8]) -> Option<()> {
+            None
+        }
+    }
+
+    /// The pixels drawn, and the count of samples that passed, are those
+    /// whose centers `Triangle::covers` says are inside, within the clip.
+    #[test]
+    fn draws_the_pixels_covered() {
+        let random = &mut Random(11);
+        let exit = 0xE300_0000_0007_000F;
+        let program = assembled(&[mov(0, 0x3F80_0000), mov(3, 0x3F80_0000), exit]);
+        let env = Env {
+            const_buffers: [ConstantBuffer::default(); 18],
+            textures: &Nothing,
+            texture_buffer_index: 0,
+            memory: &Nothing,
+            y_direction: 1.0,
+        };
+        let surface = Surface {
+            address: 0,
+            width: 61,
+            height: 43,
+            bytes_per_pixel: 4,
+            layout: Layout::Pitch { pitch: 256 },
+        };
+        let all = Rect {
+            x0: 0,
+            y0: 0,
+            x1: surface.width,
+            y1: surface.height,
+        };
+        let colors = [ColorOutput {
+            output: 0,
+            window: 0,
+            format: ColorFormat::Rgba8Unorm,
+            blend: None,
+            write: [true; 4],
+            srgb: false,
+        }];
+        let flat = Plane {
+            dx: 0.0,
+            dy: 0.0,
+            base: 0.0,
+        };
+        let mut drawn = 0;
+        for round in 0..3_000 {
+            let mut at = |extent: u32| {
+                let sixteenths = random.below(u64::from(extent + 40) * 16) as f32 / 16.0 - 20.0;
+                // On the grid of pixel centers and corners, or anywhere,
+                // or far away.
+                match random.below(8) {
+                    0..=3 => (sixteenths * 2.0).round() / 2.0,
+                    4 => sixteenths * 500.0,
+                    _ => sixteenths + random.below(100) as f32 / 977.0,
+                }
+            };
+            let points = std::array::from_fn(|_| [at(surface.width), at(surface.height)]);
+            let Some(triangle) = Triangle::new(points, Box::new([flat; 256]), flat, true) else {
+                continue;
+            };
+            let (x0, y0) = (random.below(9) as u32, random.below(9) as u32);
+            let clip = Rect {
+                x0,
+                y0,
+                x1: surface.width - random.below(9) as u32,
+                y1: surface.height - random.below(9) as u32,
+            };
+            let passed = std::sync::atomic::AtomicU64::new(0);
+            let backend = Backend {
+                program: &program,
+                prepared: (round % 2 == 0).then(|| Prepared::new(&program, &env).unwrap()),
+                shading: Shading::Prepared,
+                colors: &colors,
+                depth: None,
+                alpha_test: None,
+                blend_constant: [0.0; 4],
+                blend_zero_rule: false,
+                clip,
+                multisample: Multisample {
+                    samples: Samples::from_mode(0).unwrap(),
+                    center_depth: false,
+                    alpha_to_coverage: false,
+                    alpha_to_one: false,
+                },
+                passed: Some(&passed),
+            };
+            let mut window = Window::blank(surface, all);
+            for band in window.bands_mut() {
+                let mut bands = BandSet {
+                    colors: vec![band],
+                    depth: None,
+                };
+                rasterize(&backend, &env, std::slice::from_ref(&triangle), &mut bands).unwrap();
+            }
+            let mut count = 0;
+            for mut band in window.bands_mut() {
+                for y in band.y0..(band.y0 + BAND_ROWS).min(surface.height) {
+                    for x in 0..surface.width {
+                        let inside = x >= clip.x0
+                            && x < clip.x1
+                            && y >= clip.y0
+                            && y < clip.y1
+                            && triangle.covers(x, y);
+                        let expected = if inside { [255, 0, 0, 255] } else { [0; 4] };
+                        assert_eq!(band.pixel_mut(x, y), expected, "{points:?} at {x}, {y}");
+                        count += u64::from(inside);
+                    }
+                }
+            }
+            assert_eq!(passed.into_inner(), count);
+            drawn += count;
+        }
+        assert!(drawn > 100_000, "{drawn}");
+    }
 }

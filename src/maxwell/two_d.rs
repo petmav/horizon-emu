@@ -640,15 +640,8 @@ fn in_rows<T: Send>(items: &mut [T], width: usize, fill: impl Fn(usize, &mut [T]
         return fill(0, items);
     }
     let band = rows.div_ceil(threads);
-    let bands = std::sync::Mutex::new(items.chunks_mut(band * width).enumerate());
-    super::workers::together(threads, &|| {
-        loop {
-            let Some((index, items)) = bands.lock().unwrap().next() else {
-                break;
-            };
-            fill(index * band, items);
-        }
-    });
+    let bands = items.chunks_mut(band * width).enumerate();
+    super::workers::each(threads, bands, |(index, items)| fill(index * band, items));
 }
 
 #[cfg(test)]
@@ -1132,14 +1125,20 @@ mod tests {
             assert_eq!(fill.blit(memory, &hooks), Ok(()));
             assert_eq!(two_d.blit(memory, &hooks), Ok(()));
         });
-        assert!(*flat.0.lock().unwrap() == bytes, "written before the signal");
+        assert!(
+            *flat.0.lock().unwrap() == bytes,
+            "written before the signal"
+        );
         signal(&flat, &hooks, false);
         {
             let flat = flat.0.lock().unwrap();
             let (target, destination) = (0..8 << 20, 8 << 20..16 << 20);
             assert!(flat[destination.clone()] == reference[destination.clone()]);
             assert!(reference[destination.clone()] != bytes[destination]);
-            assert!(flat[target.clone()] == bytes[target.clone()], "2X1 target written");
+            assert!(
+                flat[target.clone()] == bytes[target.clone()],
+                "2X1 target written"
+            );
             assert!(reference[target.clone()] != bytes[target]);
         }
         signal(&flat, &hooks, true);

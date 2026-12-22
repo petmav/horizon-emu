@@ -36,7 +36,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::lru::Lru;
-use super::sampling::{FetchRequest, GatherRequest, Query, SampleRequest, Target, TextureUnit};
+use super::sampling::{
+    FetchRequest, GatherRequest, Lod, Query, SampleRequest, Target, TextureUnit,
+};
 use super::shader::Program;
 use super::texture::{Texture, Tic, Tsc};
 use super::{GpuMemory, Unmodeled, WatchMark};
@@ -131,7 +133,13 @@ impl Writes {
     /// since the copy's watch mark, in a later epoch. The stamp to keep
     /// then: one of this epoch where the watch told, so that the copy's
     /// next use in it need not ask the watch again.
-    pub fn kept(&self, memory: &dyn GpuMemory, stamp: Stamp, start: u64, end: u64) -> Option<Stamp> {
+    pub fn kept(
+        &self,
+        memory: &dyn GpuMemory,
+        stamp: Stamp,
+        start: u64,
+        end: u64,
+    ) -> Option<Stamp> {
         if self.unchanged(stamp, start, end) {
             return Some(stamp);
         }
@@ -540,9 +548,9 @@ impl<'a> DrawTextures<'a> {
                     .map(|decoded| (binding, decoded.clone()))
             })
         };
-        let kept = bound.as_ref().and_then(|(binding, _)| {
-            self.writes.kept(self.memory, binding.stamp, address, end)
-        });
+        let kept = bound
+            .as_ref()
+            .and_then(|(binding, _)| self.writes.kept(self.memory, binding.stamp, address, end));
         let texture = match bound {
             Some((binding, decoded)) if let Some(stamp) = kept => {
                 if stamp != binding.stamp
@@ -706,6 +714,18 @@ impl ThreadTextures<'_> {
 impl TextureUnit for ThreadTextures<'_> {
     fn sample(&self, handle: u32, request: &SampleRequest) -> Result<[f32; 4], Unmodeled> {
         self.with(handle, |texture, sampler| texture.sample(sampler, request))?
+    }
+
+    fn sample_quad(
+        &self,
+        handle: u32,
+        coords: &[[f32; 3]; 4],
+        layers: Option<[u32; 4]>,
+        lod: Lod,
+    ) -> Result<[[f32; 4]; 4], Unmodeled> {
+        self.with(handle, |texture, sampler| {
+            texture.sample_quad(sampler, coords, layers, lod)
+        })?
     }
 
     fn fetch(&self, handle: u32, request: &FetchRequest) -> Result<[f32; 4], Unmodeled> {

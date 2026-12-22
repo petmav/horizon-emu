@@ -107,9 +107,11 @@ mod header;
 mod metadata;
 pub mod msl;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub use exec::WARP;
+pub use exec::prepared::{Prepared, Shading, prepared_draws, select_shading};
+pub(crate) use exec::prepared::{Values, same_outputs, shading};
 pub use header::{Header, Interpolation, SPH_SIZE, ShaderType};
 
 use super::sampling::TextureUnit;
