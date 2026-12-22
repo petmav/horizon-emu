@@ -464,6 +464,13 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, target_ulong addr,
                                         void **hostp);
 
 void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length);
+/*
+ * Horizon Emu: put the translations of @idxmap away under the ASIDs @from and
+ * take out those last put away under @to, if nothing was invalidated since.
+ */
+void tlb_switch_context(CPUState *cpu, uint16_t idxmap, uint32_t from,
+                        uint32_t to);
+void tlb_free_contexts(struct uc_struct *uc);
 void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong length);
 void tlb_set_dirty(CPUState *cpu, target_ulong vaddr);
 

@@ -5,6 +5,7 @@
 #include "qemu/typedefs.h"
 #include "unicorn/unicorn.h"
 #include "sysemu/cpus.h"
+#include "exec/exec-all.h"
 #include "cpu.h"
 #include "kvm-consts.h"
 #include "unicorn_common.h"
@@ -36,6 +37,7 @@ static void arm64_release(void *ctx)
     CPUARMState *env = &cpu->env;
     uint32_t nr;
 
+    tlb_free_contexts(tcg_ctx->uc);
     release_common(ctx);
     for (i = 0; i < NB_MMU_MODES; i++) {
         desc = &(d[i]);

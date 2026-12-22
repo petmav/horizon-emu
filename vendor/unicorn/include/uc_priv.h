@@ -291,6 +291,9 @@ struct uc_arm64_sys {
     /* Inner Shareable maintenance, for the other cores' engines. */
     void (*broadcast)(void *opaque, int instruction_cache);
     void *opaque;
+    /* The TLBs of the ASIDs not in use (cputlb.c), and what outdates them. */
+    void *tlb_contexts;
+    uint64_t tlb_generation;
 };
 
 struct uc_struct {

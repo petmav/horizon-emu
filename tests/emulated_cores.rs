@@ -379,6 +379,115 @@ fn simd_traps_while_it_is_disabled() {
     expect_hvc(&core, 2);
 }
 
+/// Each ASID has its own translations of an address. They outlive a change of
+/// ASID, as the CPU's do, until they are invalidated: by ASID, by address or
+/// from another core, whichever ASID is in use then.
+#[test]
+fn translations_are_kept_by_asid_until_invalidated() {
+    const NOT_GLOBAL: u64 = 1 << 11;
+    let invalidations: [(u32, bool); 6] = [
+        (0xD508_8747, false), // TLBI ASIDE1, X7
+        (0xD508_8727, false), // TLBI VAE1, X7
+        (0xD508_871F, false), // TLBI VMALLE1
+        (0xD508_8347, true),  // TLBI ASIDE1IS, X7
+        (0xD508_8327, true),  // TLBI VAE1IS, X7
+        (0xD508_831F, true),  // TLBI VMALLE1IS
+    ];
+    for (tlbi, from_other_core) in invalidations {
+        let guest = Guest::new();
+        let page = |n: u64| RAM_BASE + 0x2_0000 + n * 0x1000;
+        for n in 0..3 {
+            guest.set_u64(page(n), 100 + n);
+        }
+        let (first, first_page) = guest.tables(RAM_BASE + 0x1_0000, page(0));
+        let (second, second_page) = guest.tables(RAM_BASE + 0x1_4000, page(1));
+        for descriptor in [first_page, second_page] {
+            guest.set_u64(descriptor, guest.u64(descriptor) | NOT_GLOBAL);
+        }
+        let entry = guest.code(
+            RAM_BASE,
+            &[
+                0xD518_2000, // MSR TTBR0_EL1, X0
+                0xD503_3FDF, // ISB
+                0xF940_0064, // LDR X4, [X3]
+                0xD518_2001, // MSR TTBR0_EL1, X1
+                0xD503_3FDF, // ISB
+                0xF940_0065, // LDR X5, [X3]
+                hvc(1),
+            ],
+        );
+        let invalidate = guest.code(
+            RAM_BASE + 0x100,
+            &[
+                tlbi,
+                0xD503_3B9F, // DSB ISH
+                0xD503_3FDF, // ISB
+                hvc(2),
+            ],
+        );
+        let core = guest.core(entry);
+        guest.mmu_on(&core, second);
+        core.set_gpr(0, first | 1 << 48).unwrap();
+        core.set_gpr(1, second | 2 << 48).unwrap();
+        core.set_gpr(3, 0).unwrap();
+        core.set_gpr(7, 1 << 48).unwrap();
+        let read = || {
+            core.set_pc(entry).unwrap();
+            expect_hvc(&core, 1);
+            (core.gpr(4).unwrap(), core.gpr(5).unwrap())
+        };
+        assert_eq!(read(), (100, 101));
+        assert_eq!(read(), (100, 101));
+        guest.set_u64(first_page, guest.u64(first_page) + 2 * 0x1000);
+        assert_eq!(read(), (100, 101), "{tlbi:#x}: not kept");
+        // The first ASID is out of use now.
+        if from_other_core {
+            let other = guest.core(invalidate);
+            guest.mmu_on(&other, second);
+            other.set_gpr(7, 1 << 48).unwrap();
+            expect_hvc(&other, 2);
+        } else {
+            core.set_pc(invalidate).unwrap();
+            expect_hvc(&core, 2);
+        }
+        assert_eq!(read(), (102, 101), "{tlbi:#x}: still there");
+    }
+}
+
+/// More ASIDs than the engine has places for still read their own pages.
+#[test]
+fn many_asids_do_not_mix() {
+    const COUNT: u64 = 100;
+    let guest = Guest::new();
+    let entry = guest.code(
+        RAM_BASE,
+        &[
+            0xD518_2000, // MSR TTBR0_EL1, X0
+            0xD503_3FDF, // ISB
+            0xF940_0064, // LDR X4, [X3]
+            hvc(1),
+        ],
+    );
+    // Each has the page of its own root at address 0, and a number at its end.
+    let root = |n: u64| RAM_BASE + 0x2_0000 + n * 0x3000;
+    for n in 0..COUNT {
+        let (_, descriptor) = guest.tables(root(n), root(n));
+        guest.set_u64(descriptor, guest.u64(descriptor) | 1 << 11);
+        guest.set_u64(root(n) + 0xFF8, 1000 + n);
+    }
+    let core = guest.core(entry);
+    guest.mmu_on(&core, root(0));
+    core.set_gpr(3, 0xFF8).unwrap();
+    // In turn, which never finds one, then among few, then far apart.
+    let order = (0..2 * COUNT).chain((0..200).map(|n| n % 7)).chain((0..400).map(|n| n * 37));
+    for n in order.map(|n| n % COUNT) {
+        core.set_gpr(0, root(n) | (n + 1) << 48).unwrap();
+        core.set_pc(entry).unwrap();
+        expect_hvc(&core, 1);
+        assert_eq!(core.gpr(4).unwrap(), 1000 + n);
+    }
+}
+
 /// The virtual timer's registers hold what is written; arming it, which the
 /// machine has no interrupt for, is reported.
 #[test]

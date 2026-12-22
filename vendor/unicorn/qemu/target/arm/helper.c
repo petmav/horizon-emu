@@ -3542,6 +3542,17 @@ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
     if (cpreg_field_is_64bit(ri) &&
         extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
         ARMCPU *cpu = env_archcpu(env);
+        if (env->uc->sys.enabled) {
+            uint32_t from = extract64(env->cp15.ttbr0_el[1], 48, 16) |
+                            extract64(env->cp15.ttbr1_el[1], 48, 16) << 16;
+            raw_write(env, ri, value);
+            tlb_switch_context(CPU(cpu),
+                               ARMMMUIdxBit_E10_0 | ARMMMUIdxBit_E10_1 |
+                               ARMMMUIdxBit_E10_1_PAN, from,
+                               extract64(env->cp15.ttbr0_el[1], 48, 16) |
+                               extract64(env->cp15.ttbr1_el[1], 48, 16) << 16);
+            return;
+        }
         tlb_flush(CPU(cpu));
     }
     raw_write(env, ri, value);

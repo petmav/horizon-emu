@@ -299,6 +299,7 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
     uint16_t all_dirty, work, to_clean;
     int64_t now = get_clock_realtime();
 
+    cpu->uc->sys.tlb_generation++;
     all_dirty = env_tlb(env)->c.dirty;
     to_clean = asked & all_dirty;
     all_dirty &= ~to_clean;
@@ -319,6 +320,121 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
             env_tlb(env)->c.elide_flush_count = env_tlb(env)->c.elide_flush_count + ctpop16(asked & ~to_clean);
         }
     }
+}
+
+/*
+ * The CPU tags translations with their ASID, and a process finds its own again
+ * when it is back. The TLB here has no tags: each ASID has its own. Any
+ * invalidation, of whatever extent, outdates all that are put away.
+ */
+#define TLB_CONTEXTS 64
+
+typedef struct TLBContext {
+    bool used;
+    uint32_t asids;
+    uint16_t dirty;
+    uint64_t generation;
+    uint64_t put_away; /* for the least recently used */
+    CPUTLBDesc d[NB_MMU_MODES];
+    CPUTLBDescFast f[NB_MMU_MODES];
+} TLBContext;
+
+typedef struct TLBContexts {
+    uint64_t switches;
+    TLBContext context[TLB_CONTEXTS];
+} TLBContexts;
+
+void tlb_switch_context(CPUState *cpu, uint16_t idxmap, uint32_t from,
+                        uint32_t to)
+{
+    CPUArchState *env = cpu->env_ptr;
+    struct uc_struct *uc = cpu->uc;
+    struct uc_arm64_sys *sys = &uc->sys;
+    TLBContexts *all = sys->tlb_contexts;
+    TLBContext *found = NULL, *slot = NULL;
+    int64_t now = get_clock_realtime();
+    uint16_t work, dirty, others;
+    int i;
+
+    if (!all) {
+        all = sys->tlb_contexts = g_malloc0(sizeof(*all));
+    }
+    for (i = 0; i < TLB_CONTEXTS; i++) {
+        TLBContext *context = &all->context[i];
+        if (context->used && context->asids == to) {
+            found = context;
+            break;
+        }
+        if (!slot || (slot->used && (!context->used ||
+                                     context->put_away < slot->put_away))) {
+            slot = context;
+        }
+    }
+    if (found) {
+        slot = found;
+    } else if (!slot->used) {
+        slot->used = true;
+        for (work = idxmap; work != 0; work &= work - 1) {
+            i = ctz32(work);
+            tlb_mmu_init(&slot->d[i], &slot->f[i], now);
+        }
+    }
+
+    /* The two change places. */
+    for (work = idxmap; work != 0; work &= work - 1) {
+        CPUTLBDesc desc;
+        CPUTLBDescFast fast;
+        i = ctz32(work);
+        desc = env_tlb(env)->d[i];
+        env_tlb(env)->d[i] = slot->d[i];
+        slot->d[i] = desc;
+        fast = env_tlb(env)->f[i];
+        env_tlb(env)->f[i] = slot->f[i];
+        slot->f[i] = fast;
+    }
+    others = env_tlb(env)->c.dirty & ~idxmap;
+    dirty = slot->dirty;
+    slot->dirty = env_tlb(env)->c.dirty & idxmap;
+
+    for (work = dirty; work != 0; work &= work - 1) {
+        i = ctz32(work);
+        size_t size = tlb_n_entries(&env_tlb(env)->f[i]);
+        /* A crowded table grows, which it does while it is flushed. */
+        if (!found || slot->generation != sys->tlb_generation ||
+            (size < (1ULL << CPU_TLB_DYN_MAX_BITS) &&
+             env_tlb(env)->d[i].n_used_entries > size / 10 * 7)) {
+            tlb_flush_one_mmuidx_locked(env, i, now);
+            dirty &= ~(1 << i);
+        }
+    }
+    /* What else there is has no contexts. */
+    for (work = others; work != 0; work &= work - 1) {
+        tlb_flush_one_mmuidx_locked(env, ctz32(work), now);
+    }
+    env_tlb(env)->c.dirty = dirty;
+
+    slot->asids = from;
+    slot->generation = sys->tlb_generation;
+    slot->put_away = ++all->switches;
+    cpu_tb_jmp_cache_clear(cpu);
+}
+
+void tlb_free_contexts(struct uc_struct *uc)
+{
+    TLBContexts *all = uc->sys.tlb_contexts;
+    int i, j;
+
+    if (!all) {
+        return;
+    }
+    for (i = 0; i < TLB_CONTEXTS; i++) {
+        for (j = 0; j < NB_MMU_MODES; j++) {
+            g_free(all->context[i].f[j].table);
+            g_free(all->context[i].d[j].iotlb);
+        }
+    }
+    g_free(all);
+    uc->sys.tlb_contexts = NULL;
 }
 
 void tlb_flush_by_mmuidx(CPUState *cpu, uint16_t idxmap)
@@ -437,6 +553,7 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     CPUArchState *env = cpu->env_ptr;
     int mmu_idx;
 
+    cpu->uc->sys.tlb_generation++;
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         if ((idxmap >> mmu_idx) & 1) {
             tlb_flush_page_locked(env, mmu_idx, addr);
@@ -737,10 +854,11 @@ void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong l
     env = cpu->env_ptr;
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         unsigned int i;
-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+        target_ulong offset;
 
-        for (i = 0; i < n; i++) {
-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
+        /* A page is nowhere but at its own index and in the victim table. */
+        for (offset = 0; offset < length; offset += TARGET_PAGE_SIZE) {
+            tlb_reset_dirty_range_by_vaddr_locked(uc, tlb_entry(env, mmu_idx, start1 + offset),
                                                   start1, length);
         }
 
