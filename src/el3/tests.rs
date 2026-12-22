@@ -144,14 +144,89 @@ fn run(program: &[u32], setup: impl FnOnce(&mut Core, &mut Board)) -> (Core, Boa
 
 const WFI: u32 = 0xD503_207F;
 
-/// Instructions whose results the host's own Arm core gives for the same
-/// inputs: each runs in the interpreter and natively, on operands that
-/// reach the corner cases (carries, overflows, sign bits, zero).
+/// The CPU the interpreter is compared with where the host has no Arm core
+/// of its own: the CPU backend's, an implementation that shares nothing
+/// with the interpreter.
+#[cfg(not(target_arch = "aarch64"))]
+struct Emulated<'a> {
+    vcpu: crate::cpu::Vcpu<'a>,
+    /// The page the instruction runs from, at guest-physical 0.
+    code: *mut u32,
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+impl Emulated<'_> {
+    /// `X0` and `NZCV` after `encoding`, from `X0` = 0 and `NZCV` = `x3`.
+    fn run(&self, encoding: u32, x1: u64, x2: u64, x3: u64) -> (u64, u64) {
+        const HVC: u32 = 0xD400_0002;
+        const EL1H_MASKED: u64 = 0x3C5;
+        // SAFETY: the page is mapped for as long as the VM is, and the
+        // core is not running.
+        unsafe {
+            if self.code.read_volatile() != encoding {
+                self.code.write_volatile(encoding);
+                self.code.add(1).write_volatile(HVC);
+                crate::cpu::invalidate_instructions(self.code.cast(), 8);
+            }
+        }
+        for (index, value) in [0, x1, x2, x3].into_iter().enumerate() {
+            self.vcpu.set_gpr(index as u8, value).unwrap();
+        }
+        self.vcpu.set_pstate(EL1H_MASKED | x3).unwrap();
+        self.vcpu.set_pc(0).unwrap();
+        loop {
+            match self.vcpu.run().unwrap() {
+                crate::cpu::Exit::Canceled => {}
+                crate::cpu::Exit::Exception { syndrome, .. } => {
+                    assert_eq!(syndrome >> 26, 0x16, "{encoding:#x} trapped");
+                    break;
+                }
+                other => panic!("{encoding:#x} ended in {other:?}"),
+            }
+        }
+        let flags = self.vcpu.pstate().unwrap() & 0xF000_0000;
+        (self.vcpu.gpr(0).unwrap(), flags)
+    }
+}
+
+/// Instructions whose results an Arm core gives for the same inputs, the
+/// host's own or the emulated one: each runs in the interpreter and on that
+/// core, on operands that reach the corner cases (carries, overflows, sign
+/// bits, zero).
 #[test]
 fn integer_instructions_match_the_host_core() {
+    #[cfg(target_arch = "aarch64")]
     use std::arch::asm;
 
+    #[cfg(not(target_arch = "aarch64"))]
+    let page = crate::memory::GuestRam::new(0, 0x1_0000).unwrap();
+    #[cfg(not(target_arch = "aarch64"))]
+    let vm = crate::cpu::Vm::new().unwrap();
+    #[cfg(not(target_arch = "aarch64"))]
+    let emulated = {
+        // SAFETY: `page` is page-aligned, and the VM's cores are gone
+        // before it.
+        unsafe { vm.map(page.host_ptr(), 0, page.size()).unwrap() };
+        let vcpu = crate::cpu::Vcpu::new(&vm).unwrap();
+        vcpu.set_sys_reg(SysReg::SCTLR_EL1, 0x30D0_0800).unwrap();
+        Emulated {
+            vcpu,
+            code: page.host_ptr().cast(),
+        }
+    };
+
+    #[cfg(target_arch = "aarch64")]
     type Native = fn(u64, u64, u64) -> (u64, u64);
+    /// The instruction's encoding is all the emulated core needs.
+    #[cfg(not(target_arch = "aarch64"))]
+    type Native = ();
+    #[cfg(not(target_arch = "aarch64"))]
+    macro_rules! native {
+        ($instruction:literal) => {
+            ()
+        };
+    }
+    #[cfg(target_arch = "aarch64")]
     macro_rules! native {
         ($instruction:literal) => {{
             fn run(x1: u64, x2: u64, x3: u64) -> (u64, u64) {
@@ -255,7 +330,13 @@ fn integer_instructions_match_the_host_core() {
                         core.x[3] = x3;
                         core.nzcv = x3;
                     });
+                    #[cfg(target_arch = "aarch64")]
                     let expected = native(x1, x2, x3);
+                    #[cfg(not(target_arch = "aarch64"))]
+                    let expected = {
+                        let () = native;
+                        emulated.run(encoding, x1, x2, x3)
+                    };
                     assert_eq!(
                         (core.x[0], core.nzcv),
                         expected,
