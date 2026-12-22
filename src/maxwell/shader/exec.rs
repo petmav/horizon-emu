@@ -1822,7 +1822,8 @@ impl<'a, const L: usize> Machine<'a, L> {
             let a = alu::flush(m.rf(lane, ra), ftz);
             let b = alu::flush(m.rf(lane, rb), ftz);
             let (ka, kb) = fswzadd_factors((operations >> (2 * lane)) & 3);
-            m.setf(lane, rd, alu::flush(a * ka + b * kb, ftz));
+            let sum = crate::maxwell::float::nan(a * ka + b * kb, &[a, b]);
+            m.setf(lane, rd, alu::flush(sum, ftz));
             Ok(())
         })
     }

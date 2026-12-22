@@ -35,6 +35,7 @@ pub mod compute;
 pub mod copy;
 pub mod inline;
 mod lru;
+mod float;
 pub mod metal;
 pub mod mme;
 pub mod multisample;

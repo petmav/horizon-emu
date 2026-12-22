@@ -1,6 +1,7 @@
 //! Scalar arithmetic: field layouts and operations. Unsupported rounding
 //! and extended modes fail explicitly rather than approximate them.
 use super::*;
+use crate::maxwell::float;
 
 pub(super) fn saturate(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
@@ -198,7 +199,7 @@ impl<const L: usize> Machine<'_, L> {
                                 ),
                                 ftz,
                             );
-                            flush(x + y, ftz)
+                            flush(float::nan(x + y, &[x, y]), ftz)
                         }
                         "FMUL" | "FMUL32I" => {
                             let round = if wide { 0 } else { bits(w, 39, 2) };
@@ -214,9 +215,13 @@ impl<const L: usize> Machine<'_, L> {
                                 f64::from(x) * f64::from(y)
                             };
                             flush(
-                                round_f64(
-                                    v * [1.0, 0.5, 0.25, 0.125, 8.0, 4.0, 2.0][scale as usize],
-                                    round,
+                                float::nan(
+                                    round_f64(
+                                        v * [1.0, 0.5, 0.25, 0.125, 8.0, 4.0, 2.0]
+                                            [scale as usize],
+                                        round,
+                                    ),
+                                    &[x, y],
                                 ),
                                 mode == 1,
                             )
@@ -245,7 +250,7 @@ impl<const L: usize> Machine<'_, L> {
                                 if mode == 2 && (x == 0.0 || y == 0.0) {
                                     z
                                 } else {
-                                    x.mul_add(y, z)
+                                    float::mul_add(x, y, z)
                                 },
                                 mode == 1,
                             )
@@ -256,9 +261,9 @@ impl<const L: usize> Machine<'_, L> {
                             let x = flush(modify(af, bit(w, 46), bit(w, 48)), ftz);
                             let y = flush(modify(bf, bit(w, 49), bit(w, 45)), ftz);
                             if m.src_pred(l, 39) {
-                                x.min(y)
+                                float::min(x, y)
                             } else {
-                                x.max(y)
+                                float::max(x, y)
                             }
                         }
                     };
@@ -276,6 +281,7 @@ impl<const L: usize> Machine<'_, L> {
                         8 => x.sqrt(),
                         v => return m.fail(&format!("suboperation {v}")),
                     };
+                    let v = float::nan(v, &[x]);
                     (if bit(w, 50) { saturate(v) } else { v }).to_bits()
                 }
                 // RRO is a range-reduction hint: CPU transcendental operations perform

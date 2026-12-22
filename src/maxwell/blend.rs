@@ -7,6 +7,7 @@
 //! denote. The netlist's initial state uses the Direct3D encoding (op 1
 //! ADD, source 2 ONE, destination 1 ZERO; nvservices netlist region 7).
 
+use super::float;
 use super::Unmodeled;
 
 /// A blend factor.
@@ -177,8 +178,8 @@ fn combine(op: Operation, s: f32, sf: f32, d: f32, df: f32, zero_rule: bool) -> 
         Operation::Subtract => mul(s, sf) - mul(d, df),
         Operation::ReverseSubtract => mul(d, df) - mul(s, sf),
         // Min and max ignore the factors (OpenGL/Direct3D).
-        Operation::Min => s.min(d),
-        Operation::Max => s.max(d),
+        Operation::Min => float::min(s, d),
+        Operation::Max => float::max(s, d),
     }
 }
 

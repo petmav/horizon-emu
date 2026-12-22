@@ -18,6 +18,7 @@
 //! as the 20-bit float immediate is of a float. Only rounding to nearest
 //! even is modeled for the arithmetic; the narrowing `F2F` rounds in any
 //! direction.
+use crate::maxwell::float;
 use super::alu::{flush, round_f64, saturate};
 use super::*;
 
@@ -106,8 +107,15 @@ impl<const L: usize> Machine<'_, L> {
             let a = pair(m, l, ra);
             let b = m.b64(l, form)?;
             let value = match name {
-                "DADD" => modify(a, bit(w, 46), bit(w, 48)) + modify(b, bit(w, 49), bit(w, 45)),
-                "DMUL" => modify(a, false, bit(w, 48)) * b,
+                "DADD" => {
+                    let x = modify(a, bit(w, 46), bit(w, 48));
+                    let y = modify(b, bit(w, 49), bit(w, 45));
+                    float::nan_f64(x + y, &[x, y])
+                }
+                "DMUL" => {
+                    let x = modify(a, false, bit(w, 48));
+                    float::nan_f64(x * b, &[x, b])
+                }
                 "DFMA" => {
                     let c = match form {
                         Form::Rc => {
@@ -118,12 +126,17 @@ impl<const L: usize> Machine<'_, L> {
                         }
                         _ => pair(m, l, bits(w, 39, 8)),
                     };
-                    modify(a, false, bit(w, 48)).mul_add(b, modify(c, false, bit(w, 49)))
+                    let x = modify(a, false, bit(w, 48));
+                    float::mul_add_f64(x, b, modify(c, false, bit(w, 49)))
                 }
                 "DMNMX" => {
                     let x = modify(a, bit(w, 46), bit(w, 48));
                     let y = modify(b, bit(w, 49), bit(w, 45));
-                    if m.src_pred(l, 39) { x.min(y) } else { x.max(y) }
+                    if m.src_pred(l, 39) {
+                        float::min_f64(x, y)
+                    } else {
+                        float::max_f64(x, y)
+                    }
                 }
                 _ => {
                     let predicate = name == "DSETP";
