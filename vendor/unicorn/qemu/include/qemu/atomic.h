@@ -18,10 +18,31 @@
 #include "qemu/compiler.h"
 
 // we do not really support multiple CPUs, so we dont care
-#define smp_mb()
-#define smp_wmb()
-#define smp_rmb()
-#define barrier()
+// Horizon Emu: other threads do ask an engine to stop (cpu_exit), and its
+// flags are lost without these.
+#ifdef _MSC_VER
+#include <intrin.h>
+#define barrier() _ReadWriteBarrier()
+#if defined(_M_ARM64)
+#define smp_mb() __dmb(_ARM64_BARRIER_ISH)
+#define smp_wmb() smp_mb()
+#define smp_rmb() smp_mb()
+#else
+#define smp_mb() _mm_mfence()
+#define smp_wmb() barrier()
+#define smp_rmb() barrier()
+#endif
+#else
+#define barrier() __asm__ volatile("" ::: "memory")
+#define smp_mb() __sync_synchronize()
+#if defined(__x86_64__) || defined(__i386__)
+#define smp_wmb() barrier()
+#define smp_rmb() barrier()
+#else
+#define smp_wmb() smp_mb()
+#define smp_rmb() smp_mb()
+#endif
+#endif
 
 /* The variable that receives the old value of an atomically-accessed
  * variable must be non-qualified, because atomic builtins return values

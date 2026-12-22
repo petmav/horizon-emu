@@ -17,6 +17,7 @@ minifb = { version = "0.28", default-features = false }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 png = "0.17"
 rand_chacha = "0.3"
+getrandom = "0.4"
 raw-window-handle = "0.6"
 rsa = "0.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

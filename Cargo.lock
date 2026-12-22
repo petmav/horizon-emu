@@ -522,6 +522,7 @@ dependencies = [
  "audiopus_sys",
  "bincode",
  "font8x8",
+ "getrandom 0.4.4",
  "gilrs",
  "hmac",
  "libc",

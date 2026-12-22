@@ -8,9 +8,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    # The only CPU backend is Hypervisor.framework on Apple silicon; hosted
-    # runners cannot create its VMs, so this builds without running anything.
+  macos:
+    # The CPU backend here is Hypervisor.framework; hosted runners cannot
+    # create its VMs, so this builds without running anything.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,3 +21,21 @@ jobs:
       - run: brew install opus pkgconf
       - run: cargo build --locked --all-targets
       - run: cargo build --locked --release
+
+  emulated-cpu:
+    # The CPU is emulated, so its tests run. Most others need firmware and
+    # keys, which are not here.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libopus-dev pkg-config
+      - run: cargo build --locked --all-targets
+      - run: cargo test --locked --test emulated_cores --test guest_debug --test vcpu_state --test tiny_kernel
+      - run: cargo test --locked --lib el3

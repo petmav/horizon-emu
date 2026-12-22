@@ -457,6 +457,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
      * cpu->interrupt_request (see also smp_wmb in cpu_exit())
      */
     cpu_neg(cpu)->icount_decr.u16.high = 0;
+    smp_mb();
 
     if (unlikely(cpu->interrupt_request)) {
         int interrupt_request;

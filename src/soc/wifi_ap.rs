@@ -28,7 +28,6 @@ use aes::{
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
-use std::io::Read;
 
 /// The access point's MAC address (BSSID). A locally administered address
 /// in the emulator's own range (the console's is 02:68:45:6D:75:01, from
@@ -472,13 +471,11 @@ fn aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Random bytes from the host's `/dev/urandom` (nonces and the group key
-/// must be unpredictable; this is the host's own CSPRNG).
+/// Random bytes from the host's own CSPRNG (nonces and the group key must be
+/// unpredictable).
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .expect("the host provides /dev/urandom");
+    getrandom::fill(&mut bytes).expect("the host provides random bytes");
     bytes
 }
 

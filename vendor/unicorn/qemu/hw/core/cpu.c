@@ -58,6 +58,8 @@ void cpu_reset_interrupt(CPUState *cpu, int mask)
 void cpu_exit(CPUState *cpu)
 {
     cpu->exit_request = 1;
+    /* Seen by whoever sees the flags generated code looks at. */
+    smp_wmb();
     cpu->tcg_exit_req = 1;
     cpu->icount_decr_ptr->u16.high = -1;
 }

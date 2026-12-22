@@ -514,6 +514,11 @@ bool arm_sys_before(CPUState *cs)
 {
     struct uc_arm64_sys *sys = &cs->uc->sys;
 
+    /*
+     * The engine's own exit flags were cleared just before; a request whose
+     * flags that wiped out has to be seen here.
+     */
+    smp_mb();
     if (sys->flush_tb) {
         sys->flush_tb = 0;
         cs->uc->tb_flush(cs->uc);
