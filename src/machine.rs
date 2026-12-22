@@ -295,7 +295,13 @@ pub struct Poke {
 /// The factor is \[assumption\]: the T210's Cortex-A57 cores at 1020 MHz
 /// against a current host core, the figure the boot was slowed by until
 /// commit 689076f, not measured against a console.
-pub const CONSOLE_SLOWDOWN: u32 = 10;
+///
+/// Emulated cores are slower than the console's without being held back.
+pub const CONSOLE_SLOWDOWN: u32 = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    10
+} else {
+    1
+};
 
 /// Until when [`RunOptions::cpu_slowdown`] slows the processors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

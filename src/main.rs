@@ -197,7 +197,9 @@ options:
                       waits keep real time either way. Default: a fresh boot
                       runs at the console's own speed, 10 times slower, until
                       its program launcher (boot2) has ended, then at full
-                      speed; a restored machine at full speed. At full speed
+                      speed; a restored machine at full speed, and emulated
+                      processors (any host but an Apple silicon Mac) too,
+                      being slower than the console's. Faster than those,
                       the launcher can start a program that keeps settings
                       busy in the filesystem process at the moment that
                       hands the eMMC's clock to the clock driver (pcv),
