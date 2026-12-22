@@ -23,9 +23,19 @@ Horizon Emu is built primarily to execute NVIDIA Maxwell 2.0 architecture, and i
 
 ## Requirements
 
-- A Mac with **Apple silicon** (`aarch64-apple-darwin`)
+- A Mac with **Apple silicon** (`aarch64-apple-darwin`), or a 64-bit Windows or Linux PC. Anywhere but on Apple silicon the console's processors are emulated, by a modified [Unicorn](vendor/unicorn), and graphics are drawn in software: accurate, but much slower
+- Off Apple silicon: CMake and a C compiler, for Unicorn
 - Rust with 2024 edition support
 - **Console's keys and firmware\*:** `prod.keys` in `k=v` format, a firmware dump
+
+## Windows: one click
+
+1. Put a zip of your console's firmware (`*.nca`) and your `prod.keys` (or a zip with it) in this folder.
+2. Double-click **`Start Horizon Emu.cmd`**.
+
+The first time it installs the build tools that are missing (Visual C++, CMake, Ninja and Rust, through winget), builds the emulator, installs the firmware on a new virtual console and starts it; after that it only starts it. The first picture takes about a minute. What the console saves is kept in `keys/console/emmc.img`, which only `keys/virtual.keys` can read: keep the two together. Delete both for a new console.
+
+`-NoSave` keeps nothing of a session, and `-SetupOnly` does not start the console.
 
 ## Building
 
@@ -52,7 +62,7 @@ horizon-emu power-on --keys prod.keys --emmc emmc.img \
 
 ## Usage
 
-Commands: `boot`, `power-on`, `restore`, `info`, `format-emmc`, `install-boot`, `patch-prodinfo`, `format-sd`, `download-firmware`, `install-nsp`, `sign-gamecard`. Run `horizon-emu` with no arguments for the full list of options.
+Commands: `boot`, `power-on`, `restore`, `info`, `format-emmc`, `install-boot`, `patch-prodinfo`, `format-sd`, `download-firmware`, `install-nsp`, `extract-kernel`, `sign-gamecard`. Run `horizon-emu` with no arguments for the full list of options.
 
 | Option | Does |
 | --- | --- |
