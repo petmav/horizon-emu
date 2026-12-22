@@ -27,6 +27,7 @@ use std::{
     io::{self, Read},
 };
 
+use crate::host::fs::set_len_sparse;
 use crate::{
     nand::fat::{self, Fat32, FatError, Layout, SECTOR_SIZE, Sectors},
     soc::sdcard,
@@ -197,7 +198,7 @@ pub fn image_with_files(size: u64, files: &[(&str, &[u8])]) -> Result<Vec<u8>, S
 /// stays sparse where nothing is written.
 pub fn format_file(file: &mut File, size: u64, files: &[(String, String)]) -> Result<(), String> {
     let sectors = sdcard::sectors(size).map_err(|error| error.to_string())?;
-    file.set_len(size).map_err(|error| error.to_string())?;
+    set_len_sparse(file, size).map_err(|error| error.to_string())?;
     format(file, sectors).map_err(|error| format!("format: {error}"))?;
     let mut volume = open_volume(file).map_err(|error| format!("open: {error}"))?;
     for (host, path) in files {

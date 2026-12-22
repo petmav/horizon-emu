@@ -887,7 +887,10 @@ impl Machine {
         let vm = Vm::new()?;
         // SAFETY: `ram` is a page-aligned mmap that outlives `vm`.
         unsafe { vm.map(ram.host_ptr(), ram.base(), ram.size())? };
-        ram.watch_writes(crate::hvf::page_size(), crate::hvf::protect);
+        // The caches the watch serves are the Metal renderer's; without one,
+        // memory is always read anew.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        ram.watch_writes(crate::cpu::page_size(), crate::cpu::protect);
 
         let signals = Arc::new(CoreSignals::default());
         let gic = Arc::new(Gic::new(CORE_COUNT, {

@@ -61,7 +61,6 @@ use std::{
     fmt,
     fs::File,
     io::{self, Read},
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
 
@@ -71,6 +70,7 @@ use super::{
     partition_range,
     romfs::{self, RomFsError},
 };
+use crate::host::fs::{PositionalIo, set_len_sparse};
 use crate::keys::KeySet;
 
 /// Each boot partition: 4 MiB.
@@ -432,9 +432,7 @@ impl BootImages {
             if size > BOOT_PARTITION_SIZE {
                 return Err(BootImageError::BootPartitionSize(size));
             }
-            image
-                .set_len(BOOT_PARTITION_SIZE)
-                .map_err(BootImageError::Image)?;
+            set_len_sparse(image, BOOT_PARTITION_SIZE).map_err(BootImageError::Image)?;
         }
         for piece in self.boot_partition_pieces() {
             let mut slot = piece.data.to_vec();

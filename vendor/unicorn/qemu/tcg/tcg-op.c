@@ -2858,6 +2858,15 @@ void check_exit_request(TCGContext *tcg_ctx)
     if (tcg_ctx->uc->no_exit_request) {
         return;
     }
+    /*
+     * A run left here resumes at the instruction whose access was just made,
+     * and makes it again: a store exclusive that succeeded then fails. In
+     * system mode requests come from other threads at any time, and wait for
+     * the next block, which looks before its first instruction.
+     */
+    if (tcg_ctx->uc->sys.enabled) {
+        return;
+    }
 
     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
     TCGv_i32 tmp = tcg_const_i32(tcg_ctx, 0);

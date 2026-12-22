@@ -18,8 +18,8 @@
 //! * **DHCP** (RFC 2131/2132): a single-lease server; see `dhcp.rs`.
 //! * **DNS** (RFC 1035): UDP queries to `DNS:53` are relayed unchanged to the
 //!   resolver given to [`Router::new`], else the host's (the first parsable
-//!   `nameserver` line of `/etc/resolv.conf`, falling back to 8.8.8.8 only
-//!   when there is none), and the answers are relayed back from `DNS:53`,
+//!   `nameserver` line of `/etc/resolv.conf`, on Windows the first DNS
+//!   server it names, falling back to 8.8.8.8 only when there is none), and the answers are relayed back from `DNS:53`,
 //!   so ids and ports are preserved. TCP to `DNS:53` is spliced to the same
 //!   resolver.
 //! * **UDP** (RFC 768): every other unicast datagram is sent from a host
@@ -76,12 +76,12 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+
+use crate::host::net::{WakeSender, waker};
 
 /// The router's own MAC address, used for [`GATEWAY`] and [`DNS`].
 ///
@@ -143,7 +143,7 @@ pub struct Router {
     /// dropping.
     tx: Option<Sender<Msg>>,
     /// Write end of the self-pipe that wakes the thread out of `poll(2)`.
-    wake: UnixStream,
+    wake: WakeSender,
     /// Number of messages in `tx` not yet taken by the thread.
     queued: Arc<AtomicUsize>,
 }
@@ -153,8 +153,9 @@ impl Router {
     /// every Ethernet frame destined for the console.
     ///
     /// DNS queries are relayed to `resolver`, or when it is `None` to the
-    /// first `nameserver` in `/etc/resolv.conf`, read once here; 8.8.8.8 is
-    /// used only if the file has none. A resolver of one's own is how a
+    /// first `nameserver` in `/etc/resolv.conf` (on Windows the system's
+    /// first DNS server), read once here; 8.8.8.8 is used only if there is
+    /// none. A resolver of one's own is how a
     /// captive portal is put in front of the console: it answers the
     /// console's connection test host with the portal's address.
     pub fn new(
@@ -176,12 +177,7 @@ impl Router {
         settings: Settings,
     ) -> Arc<Router> {
         let (tx, rx) = mpsc::channel();
-        let (wake, wake_rx) = UnixStream::pair().expect("net: socketpair for router wakeups");
-        wake.set_nonblocking(true)
-            .expect("net: non-blocking wake socket");
-        wake_rx
-            .set_nonblocking(true)
-            .expect("net: non-blocking wake socket");
+        let (wake, wake_rx) = waker().expect("net: socket pair for router wakeups");
         let queued = Arc::new(AtomicUsize::new(0));
         let thread_queued = queued.clone();
         let wake_tx = Arc::new(wake.try_clone().expect("net: clone wake socket"));
@@ -241,8 +237,7 @@ impl Router {
         if let Some(tx) = &self.tx
             && tx.send(msg).is_ok()
         {
-            // A full pipe already guarantees a pending wakeup.
-            let _ = (&self.wake).write(&[0]);
+            self.wake.wake();
         }
     }
 }
@@ -250,6 +245,6 @@ impl Router {
 impl Drop for Router {
     fn drop(&mut self) {
         self.tx = None;
-        let _ = (&self.wake).write(&[0]);
+        self.wake.wake();
     }
 }

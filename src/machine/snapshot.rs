@@ -17,7 +17,6 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io,
-    os::{fd::AsRawFd, unix::fs::FileExt},
     path::Path,
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -26,6 +25,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{CORE_COUNT, Machine, Monitor, ParkedCore};
+use crate::host::{self, fs::PositionalIo};
 use crate::snapshot::{Snapshot, SnapshotError, decode, encode};
 
 /// Bumped whenever [`SavedMachine`] or any part's saved form changes in a
@@ -283,7 +283,7 @@ impl Machine {
         // A new file, so that blocks of zeros are holes.
         let _ = fs::remove_file(&path);
         let file = File::create(&path).map_err(failed)?;
-        file.set_len(self.ram.size() as u64).map_err(failed)?;
+        host::fs::set_len_sparse(&file, self.ram.size() as u64).map_err(failed)?;
         // SAFETY: the mapping lives as long as `self.ram`; every core is
         // parked and every part has settled, so nothing writes it now.
         let ram = unsafe { std::slice::from_raw_parts(self.ram.host_ptr(), self.ram.size()) };
@@ -336,28 +336,10 @@ impl Machine {
             let image = (kernel.load_address() - self.ram.base()) as usize;
             ram[image..image + kernel.bytes().len()].fill(0);
         }
-        let fd = file.as_raw_fd();
-        let mut offset = 0i64;
-        while (offset as usize) < size {
-            // SAFETY: plain system calls on an open descriptor.
-            let data = unsafe { libc::lseek(fd, offset, libc::SEEK_DATA) };
-            if data < 0 {
-                let error = io::Error::last_os_error();
-                // ENXIO: no data at or after `offset`.
-                if error.raw_os_error() == Some(libc::ENXIO) {
-                    break;
-                }
-                return Err(failed(error));
-            }
-            // SAFETY: as above.
-            let hole = unsafe { libc::lseek(fd, data, libc::SEEK_HOLE) };
-            if hole < 0 {
-                return Err(failed(io::Error::last_os_error()));
-            }
-            let (start, end) = (data as usize, (hole as usize).min(size));
-            file.read_exact_at(&mut ram[start..end], start as u64)
+        for data in host::fs::data_ranges(&file, size as u64).map_err(failed)? {
+            let (start, end) = (data.start as usize, data.end as usize);
+            file.read_exact_at(&mut ram[start..end], data.start)
                 .map_err(failed)?;
-            offset = hole;
         }
         Ok(())
     }

@@ -36,7 +36,6 @@
 
 use std::{
     fs::{File, OpenOptions},
-    os::unix::fs::FileExt,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -54,6 +53,7 @@ use horizon_emu::{
     clock::GuestClock,
     el3,
     gic::{self, Gic},
+    host::fs::PositionalIo,
     image::KernelImage,
     keys::KeySet,
     machine::{Bpmp, Env, PowerDomain, PowerOn, Slice, WarmStart, warm_start},

@@ -1,5 +1,6 @@
 //! The router thread: frame dispatch, host-socket multiplexing with
-//! `poll(2)`, and the `smoltcp`-based TCP terminator.
+//! `poll(2)` (see [`crate::host::net`]), and the `smoltcp`-based TCP
+//! terminator.
 //!
 //! TCP design. `smoltcp` (RFC 9293 implementation with window scaling,
 //! RFC 7323) runs an Ethernet interface owning [`GATEWAY`] in "any IP" mode,
@@ -37,8 +38,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -48,7 +47,9 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
+use socket2::SockRef;
 
+use crate::host::net::{self, PollFd, WakeReceiver, WakeSender};
 use super::wire::{
     self, ARP_REPLY, ARP_REQUEST, Arp, ETH_HEADER, ETHERTYPE_ARP, ETHERTYPE_IPV4, Ipv4, PROTO_ICMP,
     PROTO_TCP, PROTO_UDP, TCP_ACK, TCP_RST, TCP_SYN,
@@ -268,21 +269,7 @@ impl Splice {
 
 /// Closes a host stream with a RST instead of a FIN (`SO_LINGER` 0).
 fn reset_host(host: &TcpStream) {
-    let linger = libc::linger {
-        l_onoff: 1,
-        l_linger: 0,
-    };
-    // SAFETY: `host` owns a valid socket fd and `linger` is a correctly
-    // sized SO_LINGER value that outlives the call.
-    unsafe {
-        libc::setsockopt(
-            host.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_LINGER,
-            (&raw const linger).cast(),
-            size_of::<libc::linger>() as libc::socklen_t,
-        );
-    }
+    let _ = SockRef::from(host).set_linger(Some(Duration::ZERO));
 }
 
 /// Captures the first HTTP request line + `Host` header and the first
@@ -384,9 +371,9 @@ pub(super) struct Engine {
     trace: Option<TraceFn>,
     inbox: Receiver<Msg>,
     queued: Arc<AtomicUsize>,
-    wake_rx: UnixStream,
+    wake_rx: WakeReceiver,
     /// Write end of the wakeup pipe, for connect threads.
-    wake_tx: Arc<UnixStream>,
+    wake_tx: Arc<WakeSender>,
     connects_tx: Sender<Connected>,
     connects_rx: Receiver<Connected>,
     pending_connects: usize,
@@ -405,7 +392,7 @@ pub(super) struct Engine {
     forward_port: u16,
     udp: HashMap<FlowKey, UdpFlow>,
     last_expiry: Instant,
-    pollfds: Vec<libc::pollfd>,
+    pollfds: Vec<PollFd>,
     poll_targets: Vec<PollTarget>,
     udp_buf: Vec<u8>,
 }
@@ -416,8 +403,8 @@ impl Engine {
         deliver: Box<dyn Fn(Vec<u8>) + Send + Sync>,
         inbox: Receiver<Msg>,
         queued: Arc<AtomicUsize>,
-        wake_rx: UnixStream,
-        wake_tx: Arc<UnixStream>,
+        wake_rx: WakeReceiver,
+        wake_tx: Arc<WakeSender>,
     ) -> Engine {
         let mut link = Link::default();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(ROUTER_MAC)));
@@ -488,37 +475,32 @@ impl Engine {
     fn wait(&mut self) {
         self.pollfds.clear();
         self.poll_targets.clear();
-        let mut add = |fd, events, target| {
-            self.pollfds.push(libc::pollfd {
-                fd,
-                events,
-                revents: 0,
-            });
+        let mut add = |fd, target| {
+            self.pollfds.push(fd);
             self.poll_targets.push(target);
         };
-        add(self.wake_rx.as_raw_fd(), libc::POLLIN, PollTarget::Wake);
+        add(
+            PollFd::new(self.wake_rx.source(), true, false),
+            PollTarget::Wake,
+        );
         for (key, flow) in &self.udp {
-            add(flow.socket.as_raw_fd(), libc::POLLIN, PollTarget::Udp(*key));
+            add(
+                PollFd::new(&flow.socket, true, false),
+                PollTarget::Udp(*key),
+            );
         }
         for (key, flow) in &self.tcp {
             let TcpFlow::Open(sp) = flow else { continue };
             let s = self.sockets.get::<tcp::Socket>(sp.handle);
-            let mut events = 0;
-            if sp.wants_read(s) {
-                events |= libc::POLLIN;
-            }
-            if sp.wants_write(s) {
-                events |= libc::POLLOUT;
-            }
-            if events != 0 {
-                add(sp.host.as_raw_fd(), events, PollTarget::Tcp(*key));
+            let (read, write) = (sp.wants_read(s), sp.wants_write(s));
+            if read || write {
+                add(PollFd::new(&sp.host, read, write), PollTarget::Tcp(*key));
             }
         }
         if self.tcp.len() < MAX_TCP_FLOWS {
             for (index, (listener, _)) in self.forwards.iter().enumerate() {
                 add(
-                    listener.as_raw_fd(),
-                    libc::POLLIN,
+                    PollFd::new(listener, true, false),
                     PollTarget::Forward(index),
                 );
             }
@@ -534,36 +516,23 @@ impl Engine {
         if !self.link.rx.is_empty() {
             timeout = Duration::ZERO;
         }
-        let ms = timeout.as_micros().div_ceil(1000) as libc::c_int;
-        // SAFETY: `pollfds` is a valid, exclusively borrowed array of
-        // `pollfds.len()` entries for the duration of the call.
-        let ready = unsafe {
-            libc::poll(
-                self.pollfds.as_mut_ptr(),
-                self.pollfds.len() as libc::nfds_t,
-                ms,
-            )
-        };
-        if ready <= 0 {
+        if !matches!(net::poll(&mut self.pollfds, timeout), Ok(ready) if ready > 0) {
             return;
         }
         let mut accepting = Vec::new();
         for i in 0..self.pollfds.len() {
-            let revents = self.pollfds[i].revents;
-            if revents == 0 {
+            let fd = &self.pollfds[i];
+            if !fd.ready() {
                 continue;
             }
+            let (broken, readable, writable) = (fd.broken(), fd.readable(), fd.writable());
             match self.poll_targets[i] {
-                PollTarget::Wake => {
-                    let mut sink = [0u8; 64];
-                    while matches!((&self.wake_rx).read(&mut sink), Ok(n) if n > 0) {}
-                }
+                PollTarget::Wake => self.wake_rx.drain(),
                 PollTarget::Udp(key) => self.on_udp_readable(key),
                 PollTarget::Tcp(key) => {
                     if let Some(TcpFlow::Open(sp)) = self.tcp.get_mut(&key) {
-                        let broken = revents & (libc::POLLHUP | libc::POLLERR) != 0;
-                        sp.readable |= broken || revents & libc::POLLIN != 0;
-                        sp.writable |= broken || revents & libc::POLLOUT != 0;
+                        sp.readable |= broken || readable;
+                        sp.writable |= broken || writable;
                     }
                 }
                 PollTarget::Forward(index) => accepting.push(index),
@@ -913,7 +882,7 @@ impl Engine {
             .spawn(move || {
                 let result = TcpStream::connect_timeout(&target, CONNECT_TIMEOUT);
                 if done.send((key, result)).is_ok() {
-                    let _ = (&*wake).write(&[0]);
+                    wake.wake();
                 }
             });
         if spawned.is_err() {

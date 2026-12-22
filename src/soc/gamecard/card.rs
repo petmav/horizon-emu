@@ -23,9 +23,11 @@
 //! - that the identification words in the key area are those the card
 //!   answers.
 
-use std::{fs::File, io, os::unix::fs::FileExt, path::Path};
+use std::{fs::File, io, path::Path};
 
 use serde::{Deserialize, Serialize};
+
+use crate::host::fs::PositionalIo;
 
 pub const PAGE: usize = 0x200;
 /// Where the header's magic is in a ROM image.

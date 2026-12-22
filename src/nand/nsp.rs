@@ -32,11 +32,11 @@
 use std::{
     fmt,
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::FileExt,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
+use crate::host::fs::{PositionalIo, PositionalReader};
 use super::{
     EncryptedPartition, NandError, SAVES, SYSTEM, USER,
     cnmt::{self, CnmtError, ContentInfo, ContentMetaKey, PackagedContentMeta},
@@ -247,11 +247,9 @@ impl Nsp {
 
     /// A reader of the bytes of `file`.
     pub fn reader(&self, file: &PackageFile) -> Result<impl Read + use<>, NspError> {
-        let mut handle = self.file.try_clone().map_err(|error| self.io_error(error))?;
-        handle
-            .seek(SeekFrom::Start(file.offset))
-            .map_err(|error| self.io_error(error))?;
-        Ok(handle.take(file.size))
+        let handle = self.file.try_clone().map_err(|error| self.io_error(error))?;
+        // Not the handle's cursor: [`Self::read`] moves it on Windows.
+        Ok(PositionalReader::new(handle, file.offset).take(file.size))
     }
 
     fn by_name(&self, name: &str) -> Option<&PackageFile> {

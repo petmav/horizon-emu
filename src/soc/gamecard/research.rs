@@ -28,7 +28,6 @@
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::unix::fs::FileExt,
     path::Path,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -37,6 +36,7 @@ use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 use rsa::{BigUint, RsaPrivateKey, traits::PublicKeyParts};
 use sha2::{Digest, Sha256};
 
+use crate::host::fs::PositionalIo;
 use crate::der::{
     COMMON_NAME, COUNTRY, ORGANIZATION, ORGANIZATIONAL_UNIT, SHA256_WITH_RSA, algorithm, element,
     integer, modulus_2048, name, rsa_public_key_info, sequence, sign_sha256, signed_certificate,

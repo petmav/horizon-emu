@@ -136,6 +136,8 @@ struct Engine(*mut sys::uc_engine);
 // SAFETY: other threads only call `uc_arm64_sys_kick` and
 // `uc_arm64_sys_flush` through it, made for that, while the engine is open.
 unsafe impl Send for Engine {}
+// SAFETY: as above.
+unsafe impl Sync for Engine {}
 
 /// Every open engine of the process with its VM's identity. An engine is
 /// closed only once it is no longer here.

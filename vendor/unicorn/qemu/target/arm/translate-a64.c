@@ -3063,6 +3063,9 @@ static void disas_ldst_reg_imm9(DisasContext *s, uint32_t insn,
         g_assert_not_reached();
     }
 
+    /* A syndrome does not describe an access that writes its base back. */
+    iss_valid = iss_valid && !writeback;
+
     if (rn == 31) {
         gen_check_sp_alignment(s);
     }

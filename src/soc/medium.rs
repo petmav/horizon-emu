@@ -17,13 +17,11 @@
 //! gives: the medium hands back the error ([`MediumError::Host`]) for the
 //! machine to stop on, naming the file.
 
-use std::{
-    borrow::Cow, collections::HashMap, fs::File, io, os::unix::fs::FileExt, path::PathBuf,
-    sync::Mutex,
-};
+use std::{borrow::Cow, collections::HashMap, fs::File, io, path::PathBuf, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::host::fs::PositionalIo;
 use crate::snapshot::SnapshotError;
 
 pub const SECTOR_SIZE: usize = 512;
