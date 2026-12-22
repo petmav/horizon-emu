@@ -1,0 +1,2 @@
+# Vendored C sources stay byte for byte as upstream has them.
+vendor/** -text
