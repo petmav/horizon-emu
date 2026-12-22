@@ -98,6 +98,8 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     }
 
     /// Keeps only the entries `keep` accepts.
+    // Only the Metal renderer drops entries by a test of their own.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         let mut cost = self.cost;
         self.entries.retain(|k, slot| {

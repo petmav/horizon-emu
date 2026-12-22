@@ -6,11 +6,16 @@
 //! translation itself still runs).
 
 use std::collections::{BTreeMap, HashSet};
+#[cfg(target_os = "macos")]
 use std::ptr::NonNull;
 
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2::runtime::ProtocolObject;
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
+#[cfg(target_os = "macos")]
 use objc2_metal::{
     MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction,
@@ -27,7 +32,9 @@ use super::super::super::sampling::{
 use super::super::super::{GpuMemory, Unmodeled};
 use super::super::tests::{ROOT, TITLE, elf, members, stages, yaz0};
 use super::super::{ConstantBuffer, Env, FragmentOutput, Plane, Program, Quad, ShaderType};
-use super::{TextureKind, Translated, translate};
+#[cfg(target_os = "macos")]
+use super::TextureKind;
+use super::{Translated, translate};
 
 /// The corpus: (name, program) for every distinct pixel program.
 fn corpus() -> Vec<(String, Program)> {
@@ -65,14 +72,43 @@ fn corpus_of(kind: ShaderType) -> Vec<(String, Program)> {
     programs
 }
 
+#[cfg(target_os = "macos")]
 type Device = ProtocolObject<dyn MTLDevice>;
 
+/// Where there is no Metal there is never a device: the GPU halves are
+/// skipped as without one.
+#[cfg(not(target_os = "macos"))]
+enum Gpu {}
+
+#[cfg(not(target_os = "macos"))]
+impl Gpu {
+    fn new() -> Option<Gpu> {
+        None
+    }
+
+    fn pipeline(&self, _source: &str, _targets: usize) -> Result<(), String> {
+        match *self {}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn render(
+    gpu: &Gpu,
+    _program: &Program,
+    _t: &Translated,
+    _input: &Inputs,
+) -> Result<Vec<Vec<[f32; 4]>>, String> {
+    match *gpu {}
+}
+
 /// The offscreen Metal device of the tests.
+#[cfg(target_os = "macos")]
 struct Gpu {
     device: Retained<Device>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Gpu {
     fn new() -> Option<Gpu> {
         let device = MTLCreateSystemDefaultDevice()?;
@@ -150,6 +186,7 @@ impl Gpu {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn region(width: usize, height: usize) -> MTLRegion {
     MTLRegion {
         origin: MTLOrigin { x: 0, y: 0, z: 0 },
@@ -161,6 +198,7 @@ fn region(width: usize, height: usize) -> MTLRegion {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn bytes<T: Copy>(values: &[T]) -> Vec<u8> {
     // SAFETY: only used with f32/u32, which have no padding.
     unsafe {
@@ -377,6 +415,7 @@ impl GpuMemory for Region {
 
 const WIDTH: usize = 8;
 const HEIGHT: usize = 8;
+#[cfg(target_os = "macos")]
 /// A triangle (`Translated::source` buffer 24) covering the target: corners
 /// 256 pixels out, counter-clockwise with y down.
 const COVERING: [i32; super::TRIANGLE_WORDS] = [
@@ -504,6 +543,7 @@ fn interpret_quads(
 }
 
 /// The GPU's colors of every pixel, per target, row-major.
+#[cfg(target_os = "macos")]
 fn render(
     gpu: &Gpu,
     program: &Program,
@@ -1347,10 +1387,17 @@ const VERTEX_FORMATS: [(u32, u32); 12] = [
 /// [`VERTEX_FORMATS`] (each attribute its own, some with R and B
 /// swapped), random constant buffers.
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(unreachable_code, unused_mut, unused_variables)
+)]
 fn vertex_programs_match_the_interpreter() {
-    use super::{Fetch, NativeVertex, STREAM_BUFFER, translate_vertex};
+    #[cfg(target_os = "macos")]
+    use super::{NativeVertex, STREAM_BUFFER};
+    use super::{Fetch, translate_vertex};
     use crate::maxwell::pipeline::fetch_attribute;
     use crate::maxwell::shader::Attributes;
+    #[cfg(target_os = "macos")]
     use objc2_metal::{MTLComputeCommandEncoder, MTLComputePipelineState};
     const VERTICES: usize = 48;
     let programs = corpus_of(ShaderType::Vertex);
@@ -1489,86 +1536,91 @@ fn vertex_programs_match_the_interpreter() {
         if !runs {
             continue;
         }
-        // The GPU.
-        let native = NativeVertex::new(&t, &fetches, &[], &[], false, None, true)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let source = format!("{}{}", super::PRELUDE, native.source);
-        let options = MTLCompileOptions::new();
-        options.setMathMode(MTLMathMode::Safe);
-        let library = gpu
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&source), Some(&options))
-            .unwrap_or_else(|e| panic!("{name}: {e}\n{source}"));
-        let function = library
-            .newFunctionWithName(&NSString::from_str("vertex_kernel"))
-            .expect("kernel");
-        let pipeline = gpu
-            .device
-            .newComputePipelineStateWithFunction_error(&function)
-            .expect("compute pipeline");
-        let elements: Vec<u32> = (0..VERTICES as u32).flat_map(|v| [v, 3 * v + 1]).collect();
-        // The elements are listed (`INDEXED_WORD` 0).
-        let mut draw = [0u32; super::vertex::INDEXED_WORD + 1];
-        draw[..5].copy_from_slice(&[instance, instance, 0, stride, 0]);
-        let result = gpu.buffer(&vec![0u8; VERTICES * 256 * 4]);
-        let command = gpu.queue.commandBuffer().expect("command buffer");
-        let encoder = command.computeCommandEncoder().expect("encoder");
-        encoder.setComputePipelineState(&pipeline);
-        let mut keep = Vec::new();
-        let mut bind = |data: &[u8], index: usize| {
-            let buffer = gpu.buffer(data);
-            // SAFETY: indices within the kernel's bindings.
-            unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer), 0, index) };
-            keep.push(buffer);
-        };
-        bind(&bytes(&elements), 0);
-        bind(&[0u8; 64], 1);
-        bind(&bytes(&draw), 29);
-        bind(&stream, STREAM_BUFFER);
-        for (slot, data) in buffers.iter().enumerate() {
-            if !data.is_empty() {
-                bind(data, 2 + slot);
+        #[cfg(not(target_os = "macos"))]
+        match *gpu {}
+        #[cfg(target_os = "macos")]
+        {
+            // The GPU.
+            let native = NativeVertex::new(&t, &fetches, &[], &[], false, None, true)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let source = format!("{}{}", super::PRELUDE, native.source);
+            let options = MTLCompileOptions::new();
+            options.setMathMode(MTLMathMode::Safe);
+            let library = gpu
+                .device
+                .newLibraryWithSource_options_error(&NSString::from_str(&source), Some(&options))
+                .unwrap_or_else(|e| panic!("{name}: {e}\n{source}"));
+            let function = library
+                .newFunctionWithName(&NSString::from_str("vertex_kernel"))
+                .expect("kernel");
+            let pipeline = gpu
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .expect("compute pipeline");
+            let elements: Vec<u32> = (0..VERTICES as u32).flat_map(|v| [v, 3 * v + 1]).collect();
+            // The elements are listed (`INDEXED_WORD` 0).
+            let mut draw = [0u32; super::vertex::INDEXED_WORD + 1];
+            draw[..5].copy_from_slice(&[instance, instance, 0, stride, 0]);
+            let result = gpu.buffer(&vec![0u8; VERTICES * 256 * 4]);
+            let command = gpu.queue.commandBuffer().expect("command buffer");
+            let encoder = command.computeCommandEncoder().expect("encoder");
+            encoder.setComputePipelineState(&pipeline);
+            let mut keep = Vec::new();
+            let mut bind = |data: &[u8], index: usize| {
+                let buffer = gpu.buffer(data);
+                // SAFETY: indices within the kernel's bindings.
+                unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer), 0, index) };
+                keep.push(buffer);
+            };
+            bind(&bytes(&elements), 0);
+            bind(&[0u8; 64], 1);
+            bind(&bytes(&draw), 29);
+            bind(&stream, STREAM_BUFFER);
+            for (slot, data) in buffers.iter().enumerate() {
+                if !data.is_empty() {
+                    bind(data, 2 + slot);
+                }
             }
-        }
-        let sizes_words: Vec<u32> = buffers.iter().map(|b| b.len() as u32).collect();
-        bind(&bytes(&sizes_words), 20);
-        // SAFETY: the result buffer holds every vertex's 256 words.
-        unsafe { encoder.setBuffer_offset_atIndex(Some(&result), 0, 30) };
-        let width = pipeline.maxTotalThreadsPerThreadgroup().min(VERTICES);
-        encoder.dispatchThreads_threadsPerThreadgroup(
-            MTLSize {
-                width: VERTICES,
-                height: 1,
-                depth: 1,
-            },
-            MTLSize {
-                width,
-                height: 1,
-                depth: 1,
-            },
-        );
-        encoder.endEncoding();
-        command.commit();
-        command.waitUntilCompleted();
-        let words = result.contents().cast::<u32>();
-        // Every output word the kernel writes: what the program writes or
-        // reads and the position. Two NaNs are equal whatever their
-        // payloads: an integer attribute a program reads as a float can be
-        // a NaN, whose payload the interpreter's host arithmetic keeps and
-        // the GPU replaces by its canonical NaN (GM20B's own is canonical
-        // too: neither is the hardware's).
-        let nan = |w: u32| f32::from_bits(w).is_nan();
-        let outputs: Vec<u32> = t.outputs.iter().copied().chain(0x1C..0x20).collect();
-        for (vertex, outputs_expected) in expected.iter().enumerate() {
-            for &word in &outputs {
-                // SAFETY: inside the result buffer, written by the GPU.
-                let got = unsafe { words.add(vertex * 256 + word as usize).read() };
-                let want = outputs_expected.0[word as usize];
-                assert!(
-                    got == want || (nan(got) && nan(want)),
-                    "{name}: vertex {vertex} a[{:#x}]: GPU {got:#x}, interpreter {want:#x}",
-                    word * 4
-                );
+            let sizes_words: Vec<u32> = buffers.iter().map(|b| b.len() as u32).collect();
+            bind(&bytes(&sizes_words), 20);
+            // SAFETY: the result buffer holds every vertex's 256 words.
+            unsafe { encoder.setBuffer_offset_atIndex(Some(&result), 0, 30) };
+            let width = pipeline.maxTotalThreadsPerThreadgroup().min(VERTICES);
+            encoder.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: VERTICES,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+            encoder.endEncoding();
+            command.commit();
+            command.waitUntilCompleted();
+            let words = result.contents().cast::<u32>();
+            // Every output word the kernel writes: what the program writes or
+            // reads and the position. Two NaNs are equal whatever their
+            // payloads: an integer attribute a program reads as a float can be
+            // a NaN, whose payload the interpreter's host arithmetic keeps and
+            // the GPU replaces by its canonical NaN (GM20B's own is canonical
+            // too: neither is the hardware's).
+            let nan = |w: u32| f32::from_bits(w).is_nan();
+            let outputs: Vec<u32> = t.outputs.iter().copied().chain(0x1C..0x20).collect();
+            for (vertex, outputs_expected) in expected.iter().enumerate() {
+                for &word in &outputs {
+                    // SAFETY: inside the result buffer, written by the GPU.
+                    let got = unsafe { words.add(vertex * 256 + word as usize).read() };
+                    let want = outputs_expected.0[word as usize];
+                    assert!(
+                        got == want || (nan(got) && nan(want)),
+                        "{name}: vertex {vertex} a[{:#x}]: GPU {got:#x}, interpreter {want:#x}",
+                        word * 4
+                    );
+                }
             }
         }
         checked += 1;
