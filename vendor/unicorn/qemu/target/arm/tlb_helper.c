@@ -9,6 +9,7 @@
 #include "cpu.h"
 #include "internals.h"
 #include "exec/exec-all.h"
+#include "unicorn_sys.h"
 
 static inline uint32_t merge_syn_data_abort(uint32_t template_syn,
                                             unsigned int target_el,
@@ -103,6 +104,35 @@ static void QEMU_NORETURN arm_deliver_fault(ARMCPU *cpu, vaddr addr,
     env->exception.vaddress = addr;
     env->exception.fsr = fsr;
     raise_exception(env, exc, syn, target_el);
+}
+
+/*
+ * An access to a physical address with no memory behind it, in system mode:
+ * what a stage 2 translation fault is to a hypervisor, with the syndrome
+ * describing the instruction where the architecture has it do so.
+ */
+void QEMU_NORETURN arm_sys_unmapped(CPUState *cs, vaddr addr, hwaddr paddr,
+                                    MMUAccessType access_type,
+                                    uintptr_t retaddr)
+{
+    CPUARMState *env = &ARM_CPU(cs)->env;
+    const int fsc = 0x7; /* translation fault, level 3 */
+    uint32_t syn;
+
+    cpu_restore_state(cs, retaddr, true);
+    if (access_type == MMU_INST_FETCH) {
+        syn = syn_insn_abort(false, 0, 0, fsc);
+        cs->exception_index = EXCP_PREFETCH_ABORT;
+    } else {
+        syn = merge_syn_data_abort(env->exception.syndrome, 2, false, false,
+                                   false, access_type == MMU_DATA_STORE, fsc);
+        cs->exception_index = EXCP_DATA_ABORT;
+    }
+    env->exception.syndrome = syn;
+    env->exception.target_el = 2;
+    env->exception.vaddress = addr;
+    cs->uc->sys.paddr = paddr;
+    cpu_loop_exit(cs);
 }
 
 /* Raise a data fault alignment exception for the specified virtual address */

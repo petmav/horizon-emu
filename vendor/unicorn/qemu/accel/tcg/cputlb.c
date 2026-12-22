@@ -36,6 +36,9 @@
 #include <uc_priv.h>
 
 #include <glib_compat.h>
+#ifdef TARGET_ARM
+#include "target/arm/unicorn_sys.h"
+#endif
 
 /* DEBUG defines, enable DEBUG_TLB_LOG to log to the CPU_LOG_MMU target */
 /* #define DEBUG_TLB */
@@ -271,6 +274,12 @@ void tlb_init(CPUState *cpu)
 static void flush_all_helper(CPUState *src, run_on_cpu_func fn,
                              run_on_cpu_data d)
 {
+#ifdef TARGET_ARM
+    /* The other cores are engines of their own. */
+    if (src->uc->sys.enabled) {
+        src->uc->sys.broadcast(src->uc->sys.opaque, 0);
+    }
+#endif
 #if 0
     CPUState *cpu;
 
@@ -1555,6 +1564,12 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
     paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
     mr = uc->memory_mapping(uc, paddr);
 
+#ifdef TARGET_ARM
+    if (mr == NULL && uc->sys.enabled) {
+        arm_sys_unmapped(env_cpu(env), addr, paddr, access_type, retaddr);
+    }
+#endif
+
     // memory might be still unmapped while reading or fetching
     if (mr == NULL) {
         handled = false;
@@ -2193,6 +2208,12 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
     // Load the latest memory mapping.
     paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
     mr = uc->memory_mapping(uc, paddr);
+
+#ifdef TARGET_ARM
+    if (mr == NULL && uc->sys.enabled) {
+        arm_sys_unmapped(env_cpu(env), addr, paddr, MMU_DATA_STORE, retaddr);
+    }
+#endif
 
     if (!uc->size_recur_mem) { // disabling write callback if in recursive call
         // Unicorn: callback on memory write

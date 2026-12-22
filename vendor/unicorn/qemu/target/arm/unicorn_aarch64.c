@@ -453,3 +453,322 @@ void uc_init(struct uc_struct *uc)
     uc->cpu_context_size = offsetof(CPUARMState, cpu_watchpoint);
     uc_common_init(uc);
 }
+
+/*
+ * Horizon Emu: AArch64 system mode, see unicorn_sys.h.
+ */
+#include "unicorn_sys.h"
+#include "internals.h"
+#include "exec/exec-all.h"
+#include "exec/helper-proto.h"
+
+bool arm_sys_traps(unsigned op0, unsigned op1, unsigned crn, unsigned crm,
+                   unsigned op2)
+{
+    if (op0 == 2) {
+        return true; /* debug and trace */
+    }
+    if (op0 != 3) {
+        return false;
+    }
+    switch (crn) {
+    case 9: /* performance monitors */
+        return true;
+    case 11: /* implementation defined */
+    case 15:
+        return true;
+    case 14: /* counters and timers, less CNTKCTL_EL1 and CNTFRQ_EL0 */
+        return !(crm == 1 && op1 == 0) && !(crm == 0 && op2 == 0);
+    default:
+        return false;
+    }
+}
+
+bool arm_sys_exception(CPUState *cs)
+{
+    CPUARMState *env = &ARM_CPU(cs)->env;
+    struct uc_arm64_sys *sys = &cs->uc->sys;
+
+    if (env->exception.target_el == 1) {
+        CPU_GET_CLASS(cs)->do_interrupt(cs);
+        sys->entered = true;
+        cs->exception_index = cs->singlestep_enabled ? EXCP_DEBUG : -1;
+        /* Exception entry synchronizes the context. */
+        HELPER(sys_context_sync)(env);
+        return false;
+    }
+    sys->reason = UC_ARM64_SYS_EXCEPTION;
+    sys->syndrome = env->exception.syndrome;
+    if (cs->exception_index != EXCP_DATA_ABORT &&
+        cs->exception_index != EXCP_PREFETCH_ABORT) {
+        sys->vaddr = 0;
+        sys->paddr = 0;
+    } else {
+        sys->vaddr = env->exception.vaddress;
+    }
+    cs->exception_index = -1;
+    return true;
+}
+
+bool arm_sys_before(CPUState *cs)
+{
+    struct uc_arm64_sys *sys = &cs->uc->sys;
+
+    if (sys->flush_tb) {
+        sys->flush_tb = 0;
+        cs->uc->tb_flush(cs->uc);
+    }
+    if (sys->flush_tlb) {
+        sys->flush_tlb = 0;
+        tlb_flush(cs);
+    }
+    if (sys->kick) {
+        sys->kick = 0;
+        sys->reason = UC_ARM64_SYS_CANCELED;
+        return true;
+    }
+    if (sys->preempt) {
+        sys->preempt = 0;
+        sys->reason = UC_ARM64_SYS_YIELD;
+        return true;
+    }
+    return false;
+}
+
+bool arm_sys_after(CPUState *cs, int ret)
+{
+    struct uc_arm64_sys *sys = &cs->uc->sys;
+
+    switch (ret) {
+    case EXCP_HLT:
+        return true; /* arm_sys_exception left the reason */
+    case EXCP_DEBUG:
+        sys->reason = UC_ARM64_SYS_DEBUG;
+        /* Whether a step entered a handler instead of finishing. */
+        sys->syndrome = sys->entered;
+        return true;
+    case EXCP_YIELD:
+        sys->reason = UC_ARM64_SYS_YIELD;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Register writes from outside that change how the guest translates. */
+static void sys_changed(CPUARMState *env)
+{
+    tlb_flush(env_cpu(env));
+    arm_rebuild_hflags(env);
+}
+
+static const ARMCPRegInfo *sys_reginfo(CPUARMState *env, uint16_t encoding)
+{
+    return get_arm_cp_reginfo(
+        env_archcpu(env)->cp_regs,
+        ENCODE_AA64_CP_REG(CP_REG_ARM64_SYSREG_CP, encoding >> 7 & 15,
+                           encoding >> 3 & 15, encoding >> 14,
+                           encoding >> 11 & 7, encoding & 7));
+}
+
+#define SYS_ENV(uc) (&ARM_CPU((uc)->cpu)->env)
+
+DEFAULT_VISIBILITY
+uc_err uc_arm64_sys_open(uc_engine **out,
+                         void (*broadcast)(void *opaque, int instruction_cache),
+                         void *opaque)
+{
+    uc_engine *uc;
+    CPUARMState *env;
+    uint64_t pc;
+    uc_err err = uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &uc);
+
+    if (err) {
+        return err;
+    }
+    if ((err = uc_ctl_set_cpu_model(uc, UC_CPU_ARM64_A57)) ||
+        (err = uc_ctl_set_page_size(uc, 4096)) ||
+        /* No address ends a run. */
+        (err = uc_ctl_exits_enable(uc)) ||
+        /* The first use of an engine is what makes its CPU. */
+        (err = uc_reg_read(uc, UC_ARM64_REG_PC, &pc))) {
+        uc_close(uc);
+        return err;
+    }
+    env = SYS_ENV(uc);
+    uc->sys.broadcast = broadcast;
+    uc->sys.opaque = opaque;
+    uc->sys.enabled = true;
+
+    env->cp15.scr_el3 = SCR_NS | SCR_RW | SCR_HCE | 0x30;
+    env->cp15.hcr_el2 = HCR_RW | HCR_TSC | HCR_TWI;
+    env->cp15.c14_cntfrq = 19200000;
+    aarch64_save_sp(env, arm_current_el(env));
+    pstate_write(env, PSTATE_DAIF | PSTATE_MODE_EL1h);
+    aarch64_restore_sp(env, 1);
+    sys_changed(env);
+    *out = uc;
+    return UC_ERR_OK;
+}
+
+DEFAULT_VISIBILITY
+int uc_arm64_sys_run(uc_engine *uc, uint64_t *syndrome, uint64_t *vaddr,
+                     uint64_t *paddr)
+{
+    CPUARMState *env = SYS_ENV(uc);
+    uc_err err;
+
+    /* Entered by an exception return, which clears the local monitor. */
+    arm_clear_exclusive(env);
+    uc->sys.reason = -1;
+    uc->sys.entered = false;
+    uc->cpu->stopped = false;
+    err = uc_emu_start(uc, env->pc, 0, 0, 0);
+    if (err) {
+        return -(int)err;
+    }
+    *syndrome = uc->sys.syndrome;
+    *vaddr = uc->sys.vaddr;
+    *paddr = uc->sys.paddr;
+    return uc->sys.reason < 0 ? -1000 : uc->sys.reason;
+}
+
+/* From any thread, while the engine is open. */
+DEFAULT_VISIBILITY
+void uc_arm64_sys_kick(uc_engine *uc, int preempt)
+{
+    if (preempt) {
+        uc->sys.preempt = 1;
+    } else {
+        uc->sys.kick = 1;
+    }
+    smp_mb();
+    cpu_exit(uc->cpu);
+}
+
+DEFAULT_VISIBILITY
+void uc_arm64_sys_flush(uc_engine *uc, int instruction_cache)
+{
+    if (instruction_cache) {
+        uc->sys.flush_tb = 1;
+    } else {
+        uc->sys.flush_tlb = 1;
+    }
+    smp_mb();
+    cpu_exit(uc->cpu);
+}
+
+DEFAULT_VISIBILITY
+void uc_arm64_sys_set_irq(uc_engine *uc, int level)
+{
+    if (level) {
+        uc->cpu->interrupt_request |= CPU_INTERRUPT_HARD;
+    } else {
+        uc->cpu->interrupt_request &= ~CPU_INTERRUPT_HARD;
+    }
+}
+
+DEFAULT_VISIBILITY
+uint64_t uc_arm64_sys_pstate(uc_engine *uc)
+{
+    return pstate_read(SYS_ENV(uc));
+}
+
+DEFAULT_VISIBILITY
+void uc_arm64_sys_set_pstate(uc_engine *uc, uint64_t value)
+{
+    CPUARMState *env = SYS_ENV(uc);
+
+    aarch64_save_sp(env, arm_current_el(env));
+    pstate_write(env, value);
+    aarch64_restore_sp(env, arm_current_el(env));
+    arm_rebuild_hflags(env);
+}
+
+DEFAULT_VISIBILITY
+int uc_arm64_sys_read(uc_engine *uc, uint16_t encoding, uint64_t *value)
+{
+    CPUARMState *env = SYS_ENV(uc);
+    const ARMCPRegInfo *ri;
+
+    aarch64_save_sp(env, arm_current_el(env));
+    switch (encoding) {
+    case 0xc208: /* SP_EL0 */
+        *value = env->sp_el[0];
+        return 1;
+    case 0xe208: /* SP_EL1 */
+        *value = env->sp_el[1];
+        return 1;
+    case 0xc000: /* MIDR_EL1 */
+        *value = env->cp15.vpidr_el2;
+        return 1;
+    case 0xc005: /* MPIDR_EL1 */
+        *value = env->cp15.vmpidr_el2;
+        return 1;
+    }
+    ri = sys_reginfo(env, encoding);
+    if (!ri || (ri->type & ARM_CP_NO_RAW)) {
+        return 0;
+    }
+    *value = read_raw_cp_reg(env, ri);
+    return 1;
+}
+
+DEFAULT_VISIBILITY
+int uc_arm64_sys_write(uc_engine *uc, uint16_t encoding, uint64_t value)
+{
+    CPUARMState *env = SYS_ENV(uc);
+    const ARMCPRegInfo *ri;
+
+    switch (encoding) {
+    case 0xc208:
+    case 0xe208:
+        aarch64_save_sp(env, arm_current_el(env));
+        env->sp_el[encoding >> 13 & 1] = value;
+        aarch64_restore_sp(env, arm_current_el(env));
+        return 1;
+    case 0xc000:
+        env->cp15.vpidr_el2 = value;
+        return 1;
+    case 0xc005:
+        env->cp15.vmpidr_el2 = value;
+        return 1;
+    }
+    ri = sys_reginfo(env, encoding);
+    if (!ri || (ri->type & ARM_CP_NO_RAW)) {
+        return 0;
+    }
+    if (ri->type & ARM_CP_CONST) {
+        return 1; /* writes are ignored, as the guest's are */
+    }
+    if (ri->raw_writefn) {
+        ri->raw_writefn(env, ri, value);
+    } else if (ri->writefn) {
+        ri->writefn(env, ri, value);
+    } else if (cpreg_field_is_64bit(ri)) {
+        CPREG_FIELD64(env, ri) = value;
+    } else {
+        CPREG_FIELD32(env, ri) = value;
+    }
+    sys_changed(env);
+    return 1;
+}
+
+DEFAULT_VISIBILITY
+void uc_arm64_sys_step(uc_engine *uc, int enable)
+{
+    if (uc->cpu->singlestep_enabled != (enable ? SSTEP_ENABLE : 0)) {
+        uc->cpu->singlestep_enabled = enable ? SSTEP_ENABLE : 0;
+        uc->tb_flush(uc);
+    }
+}
+
+DEFAULT_VISIBILITY
+void uc_arm64_sys_breakpoint(uc_engine *uc, uint64_t address, int insert)
+{
+    if (insert) {
+        cpu_breakpoint_insert(uc->cpu, address, BP_GDB, NULL);
+    } else {
+        cpu_breakpoint_remove(uc->cpu, address, BP_GDB);
+    }
+}

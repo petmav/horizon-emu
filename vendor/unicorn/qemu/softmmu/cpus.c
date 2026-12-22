@@ -30,6 +30,9 @@
 #include "accel/tcg/translate-all.h"
 
 #include "uc_priv.h"
+#ifdef TARGET_ARM
+#include "target/arm/unicorn_sys.h"
+#endif
 
 
 int64_t cpu_icount_to_ns(int64_t icount)
@@ -94,6 +97,20 @@ static int tcg_cpu_exec(struct uc_struct *uc)
         if (cpu_can_run(cpu)) {
             uc->quit_request = false;
             uc->size_recur_mem = 0;
+#ifdef TARGET_ARM
+            if (uc->sys.enabled) {
+                if (arm_sys_before(cpu)) {
+                    finish = true;
+                    break;
+                }
+                r = cpu_exec(uc, cpu);
+                if (arm_sys_after(cpu, r)) {
+                    finish = true;
+                    break;
+                }
+                continue;
+            }
+#endif
             r = cpu_exec(uc, cpu);
 
             // quit current TB but continue emulating?

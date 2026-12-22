@@ -308,6 +308,14 @@ void HELPER(wfi)(CPUARMState *env, uint32_t insn_len)
     cpu_loop_exit(cs);
 }
 
+/* A context synchronization event: ISB, exception return. */
+void HELPER(sys_context_sync)(CPUARMState *env)
+{
+    if (env->uc->sys.enabled && env->uc->sys.flush_tb) {
+        cpu_exit(env_cpu(env));
+    }
+}
+
 void HELPER(wfe)(CPUARMState *env)
 {
     /* This is a hint instruction that is semantically different

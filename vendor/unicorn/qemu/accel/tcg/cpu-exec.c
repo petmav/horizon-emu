@@ -28,6 +28,9 @@
 #include "exec/tb-lookup.h"
 #include "sysemu/cpus.h"
 #include "uc_priv.h"
+#ifdef TARGET_ARM
+#include "target/arm/unicorn_sys.h"
+#endif
 
 /* -icount align implementation. */
 
@@ -341,6 +344,19 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 
     // printf(">> exception index = %u\n", cpu->exception_index); qq
 
+#ifdef TARGET_ARM
+    if (uc->sys.enabled && cpu->exception_index >= 0 &&
+        cpu->exception_index < EXCP_INTERRUPT) {
+        if (arm_sys_exception(cpu)) {
+            *ret = EXCP_HLT;
+            return true;
+        }
+        if (cpu->exception_index < 0) {
+            return false;
+        }
+    }
+#endif
+
     if (cpu->uc->stop_interrupt && cpu->uc->stop_interrupt(cpu->uc, cpu->exception_index)) {
         // Unicorn: call registered invalid instruction callbacks
         catched = false;
@@ -479,6 +495,14 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
             if (cc->cpu_exec_interrupt(cpu, interrupt_request)) {
                 //replay_interrupt();
                 cpu->exception_index = -1;
+#ifdef TARGET_ARM
+                /* A step ends on the handler's first instruction. */
+                if (cpu->uc->sys.enabled && cpu->singlestep_enabled) {
+                    cpu->uc->sys.entered = true;
+                    cpu->exception_index = EXCP_DEBUG;
+                    return true;
+                }
+#endif
                 *last_tb = NULL;
             }
             /* The target hook may have updated the 'cpu->interrupt_request';

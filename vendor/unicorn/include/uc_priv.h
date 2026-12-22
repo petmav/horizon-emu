@@ -269,7 +269,31 @@ static inline bool _hook_exists_bounded(struct list_item *cur, uint64_t addr)
 typedef struct TargetPageBits TargetPageBits;
 typedef struct TCGContext TCGContext;
 
+/*
+ * Horizon Emu: AArch64 system mode (qemu/target/arm/unicorn_sys.h). The guest
+ * runs at EL1 and EL0 with its exceptions taken as the CPU takes them, and
+ * what the architecture routes to EL2 or EL3 ends the run.
+ */
+struct uc_arm64_sys {
+    bool enabled;
+    /* Set by any thread; looked at between translation blocks. */
+    volatile int kick;      /* end the run; stays set until reported */
+    volatile int preempt;   /* end the run, for another core's turn */
+    volatile int flush_tlb; /* drop cached translations */
+    volatile int flush_tb;  /* drop translated code */
+    /* Why the run ended (UC_ARM64_SYS_*), and its exception. */
+    int reason;
+    bool entered; /* an exception to EL1 was entered */
+    uint64_t syndrome;
+    uint64_t vaddr;
+    uint64_t paddr;
+    /* Inner Shareable maintenance, for the other cores' engines. */
+    void (*broadcast)(void *opaque, int instruction_cache);
+    void *opaque;
+};
+
 struct uc_struct {
+    struct uc_arm64_sys sys;
     uc_arch arch;
     uc_mode mode;
     uc_err errnum; // qemu/cpu-exec.c

@@ -1,0 +1,11 @@
+[package]
+name = "unicorn-sys"
+version = "2.1.5"
+edition = "2024"
+description = "Unicorn's AArch64 target with Horizon Emu's system mode"
+license = "GPL-2.0"
+publish = false
+links = "unicorn"
+
+[build-dependencies]
+cmake = "0.1"

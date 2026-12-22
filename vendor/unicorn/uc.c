@@ -17,15 +17,7 @@
 #include "uc_priv.h"
 
 // target specific headers
-#include "qemu/target/m68k/unicorn.h"
-#include "qemu/target/i386/unicorn.h"
 #include "qemu/target/arm/unicorn.h"
-#include "qemu/target/mips/unicorn.h"
-#include "qemu/target/sparc/unicorn.h"
-#include "qemu/target/ppc/unicorn.h"
-#include "qemu/target/riscv/unicorn.h"
-#include "qemu/target/s390x/unicorn.h"
-#include "qemu/target/tricore/unicorn.h"
 
 #include "qemu/include/tcg/tcg-apple-jit.h"
 #include "qemu/include/qemu/queue.h"

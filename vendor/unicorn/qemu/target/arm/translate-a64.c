@@ -17,6 +17,7 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 #include "qemu/osdep.h"
+#include "unicorn_sys.h"
 
 #include "cpu.h"
 #include "exec/exec-all.h"
@@ -1547,6 +1548,7 @@ static void handle_sync(DisasContext *s, uint32_t insn,
          * any pending interrupts immediately.
          */
         reset_btype(s);
+        gen_helper_sys_context_sync(tcg_ctx, tcg_ctx->cpu_env);
         gen_goto_tb(s, 0, s->base.pc_next);
         return;
 
@@ -1848,6 +1850,15 @@ static void handle_sys(DisasContext *s, uint32_t insn, bool isread,
                             ENCODE_AA64_CP_REG(CP_REG_ARM64_SYSREG_CP,
                                                crn, crm, op0, op1, op2));
 
+    if (!ri && uc->sys.enabled && s->current_el == 1) {
+        /* For the host to say what it is, or that it does not know it. */
+        gen_exception_insn(s, s->pc_curr, EXCP_HYP_TRAP,
+                           syn_aa64_sysregtrap(op0, op1, op2, crn, crm, rt,
+                                               isread), 2);
+        may_gen_set_label(s, label);
+        return;
+    }
+
     if (!ri) {
         /* Unknown register; this might be a guest error or a QEMU
          * unimplemented feature.
@@ -1890,6 +1901,14 @@ static void handle_sys(DisasContext *s, uint32_t insn, bool isread,
          * synchronize the CPU state in case it does.
          */
         gen_a64_set_pc_im(tcg_ctx, s->pc_curr);
+    }
+
+    if (uc->sys.enabled && arm_sys_traps(op0, op1, crn, crm, op2)) {
+        gen_exception_insn(s, s->pc_curr, EXCP_HYP_TRAP,
+                           syn_aa64_sysregtrap(op0, op1, op2, crn, crm, rt,
+                                               isread), 2);
+        may_gen_set_label(s, label);
+        return;
     }
 
     /* Handle special cases first */
