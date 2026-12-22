@@ -33,5 +33,11 @@ objc2-foundation = "0.3"
 objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "GCController", "GCDevice", "GCPhysicalInputProfile", "GCControllerElement", "GCControllerButtonInput", "GCControllerAxisInput", "GCControllerDirectionPad"] }
 objc2-metal = "0.3"
 
+# H.264 and gamepads off Apple: Cisco's OpenH264 (BSD-2, built from the
+# bundled source) stands in for VideoToolbox, gilrs for GameController.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gilrs = "0.11"
+openh264 = "0.9"
+
 [profile.dev]
 opt-level = 1
