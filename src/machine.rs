@@ -37,7 +37,7 @@ use crate::{
     clock::GuestClock,
     el3,
     gic::{self, Gic},
-    hvf::{
+    cpu::{
         Exit, HvError, Vcpu, VcpuHandle, VcpuState, Vm,
         debug::{BreakpointError, DebugExit, GuestDebug, GuestRegisters},
     },

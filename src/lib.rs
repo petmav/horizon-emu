@@ -9,7 +9,8 @@
 //!   decrypts it out of package2 as the secure monitor does on cold boot.
 //! * [`gic`], [`timer`] and [`uart`] are the devices the kernel itself
 //!   drives, reached through [`bus`].
-//! * [`hvf`] runs guest code on the host CPU, and [`hvf::debug`] adds
+//! * [`cpu`] runs guest code: on the host CPU where that is possible,
+//!   on an emulated Cortex-A57 elsewhere; [`cpu::debug`] adds
 //!   breakpoints and single-step that the guest cannot see.
 //! * [`bpmp`] interprets the boot and power-management processor, the
 //!   ARM7TDMI the boot chain runs on before the CCPLEX starts.
@@ -37,12 +38,14 @@ pub mod bpmp;
 pub mod bus;
 pub mod cdn;
 pub mod clock;
+pub mod cpu;
 pub mod der;
 pub mod el3;
 pub mod falcon;
 pub mod gic;
 pub mod homebrew;
 pub mod host_pad;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod hvf;
 pub mod image;
 pub mod ipc;
@@ -63,3 +66,5 @@ pub mod svc;
 pub mod symbols;
 pub mod timer;
 pub mod uart;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub mod unicorn;

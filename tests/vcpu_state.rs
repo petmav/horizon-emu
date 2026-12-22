@@ -5,7 +5,7 @@
 
 use horizon_emu::{
     arm64::SysReg,
-    hvf::{SAVED_SYS_REGS, Vcpu, VcpuState, Vm},
+    cpu::{SAVED_SYS_REGS, Vcpu, VcpuState, Vm},
 };
 
 #[test]

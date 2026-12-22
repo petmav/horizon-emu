@@ -1,1 +1,5 @@
 /target
+
+# The binding crate is built as part of the emulator.
+vendor/unicorn/target/
+vendor/unicorn/Cargo.lock

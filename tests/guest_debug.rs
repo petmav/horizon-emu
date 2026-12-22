@@ -7,8 +7,8 @@ use std::cell::Cell;
 
 use horizon_emu::{
     arm64::{SysReg, SysRegAccess, exception_class},
-    hvf::{
-        Exit, Vcpu, Vm,
+    cpu::{
+        Exit, Vcpu, Vm, invalidate_instructions,
         debug::{BreakpointError, DebugExit, GuestDebug},
     },
     memory::GuestRam,
@@ -32,6 +32,10 @@ const DBGBCR0_EL1: SysReg = SysReg::new(2, 0, 0, 0, 5);
 const DBGWVR0_EL1: SysReg = SysReg::new(2, 0, 0, 0, 6);
 const DBGWCR0_EL1: SysReg = SysReg::new(2, 0, 0, 0, 7);
 const MAIR_EL1: SysReg = SysReg::new(3, 0, 10, 2, 0);
+
+/// Whether a guest `BRK` exits to the host while a breakpoint is armed, which
+/// then hands it to the guest. The emulated core takes it to EL1 by itself.
+const BRK_EXITS: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 /// Offsets into the vector table.
 const VECTOR_SYNC_EL1H: u64 = 0x200;
@@ -84,11 +88,6 @@ mod asm {
 }
 use asm::{ERET, NOP, UDF, add, b_ne, brk, hvc, ldr, movz, mrs, msr, smc, subs, svc};
 
-unsafe extern "C" {
-    /// libSystem; the host-side counterpart of the guest's `IC IVAU`.
-    fn sys_icache_invalidate(start: *mut std::ffi::c_void, len: usize);
-}
-
 /// Places guest code in RAM, each piece at a fresh address.
 struct Loader<'a> {
     ram: &'a GuestRam,
@@ -101,16 +100,10 @@ impl Loader<'_> {
         self.ram.write(address, &bytes).unwrap();
         // The instruction cache is shared with the guest and may hold what was
         // fetched (also speculatively) from these lines while they were zero.
-        // SAFETY: the range was just bounds-checked by the write above.
-        unsafe {
-            sys_icache_invalidate(
-                self.ram
-                    .host_ptr()
-                    .add((address - RAM_BASE) as usize)
-                    .cast(),
-                bytes.len(),
-            )
-        };
+        invalidate_instructions(
+            self.ram.host_ptr().wrapping_add((address - RAM_BASE) as usize),
+            bytes.len(),
+        );
     }
 
     fn allocate(&self, size: u64, alignment: u64) -> u64 {
@@ -471,12 +464,17 @@ fn guest_debug_registers_are_shadowed(vm: &Vm, loader: &Loader) {
         [0x9000, guest_breakpoint, 0x1E7, 0b1000, 0x1FFF]
     );
     assert_eq!(core.x(7), 0);
-    // The real registers hold the host's breakpoint, plus the one MDSCR bit
-    // of the guest's that is not about debug exceptions (TDCC).
-    assert_eq!(core.reg(DBGBVR0_EL1), host_breakpoint);
-    assert_eq!(core.reg(DBGBCR0_EL1), 0x1E7);
-    assert_eq!(core.reg(DBGWCR0_EL1), 0);
-    assert_eq!(core.reg(MDSCR_EL1), 0x9000);
+    // Under Hypervisor.framework the breakpoint is in the real registers;
+    // the emulated core has it outside its registers.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // The real registers hold the host's breakpoint, plus the one MDSCR bit
+        // of the guest's that is not about debug exceptions (TDCC).
+        assert_eq!(core.reg(DBGBVR0_EL1), host_breakpoint);
+        assert_eq!(core.reg(DBGBCR0_EL1), 0x1E7);
+        assert_eq!(core.reg(DBGWCR0_EL1), 0);
+        assert_eq!(core.reg(MDSCR_EL1), 0x9000);
+    }
     assert_eq!(core.resume(), Event::Hvc(0));
 }
 
@@ -573,10 +571,12 @@ fn guest_brk_reaches_the_guest_unchanged(vm: &Vm, loader: &Loader) {
         let mut core = Core::new(vm, entry, vectors);
         start(&core);
         core.debug.add_breakpoint(entry + 8).unwrap();
-        assert_eq!(core.run(), Event::Serviced);
-        assert_eq!((core.pc(), core.pstate()), (entry + 4, pstate));
-        assert_eq!(core.run(), Event::Serviced);
-        assert_eq!(core.pc(), vectors + vector);
+        if BRK_EXITS {
+            assert_eq!(core.run(), Event::Serviced);
+            assert_eq!((core.pc(), core.pstate()), (entry + 4, pstate));
+            assert_eq!(core.run(), Event::Serviced);
+            assert_eq!(core.pc(), vectors + vector);
+        }
         assert_eq!(core.run(), Event::Hvc(0x77));
         assert_eq!(core.exception_registers(), expected(entry));
 
@@ -602,9 +602,14 @@ fn guest_brk_reaches_the_guest_unchanged(vm: &Vm, loader: &Loader) {
         let mut core = Core::new(vm, entry, loader.vectors(&handlers));
         start(&core);
         core.debug.add_breakpoint(entry + 8).unwrap();
-        assert_eq!(core.run(), Event::Serviced);
-        core.vcpu.set_pending_irq(true).unwrap();
-        assert_eq!(core.run(), Event::Serviced);
+        if BRK_EXITS {
+            assert_eq!(core.run(), Event::Serviced);
+            core.vcpu.set_pending_irq(true).unwrap();
+            assert_eq!(core.run(), Event::Serviced);
+        } else {
+            assert_eq!(core.step(), Event::Step(entry + 4));
+            core.vcpu.set_pending_irq(true).unwrap();
+        }
         match core.run() {
             Event::Hvc(0x66) => {
                 assert_eq!(

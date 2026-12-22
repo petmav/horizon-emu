@@ -136,6 +136,19 @@ pub fn page_size() -> u64 {
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
 }
 
+// libSystem: invalidates the instruction cache for a range of the host's
+// address space (`<libkern/OSCacheControl.h>`).
+unsafe extern "C" {
+    fn sys_icache_invalidate(start: *mut std::ffi::c_void, len: usize);
+}
+
+/// Has the cores fetch anew what the host wrote among the guest's
+/// instructions at `start` in its own address space.
+pub fn invalidate_instructions(start: *const u8, len: usize) {
+    // SAFETY: cache maintenance by address changes no memory.
+    unsafe { sys_icache_invalidate(start.cast_mut().cast(), len) };
+}
+
 impl Drop for Vm {
     fn drop(&mut self) {
         // SAFETY: the VM exists; all vCPUs borrow it and are already gone.

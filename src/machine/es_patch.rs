@@ -29,7 +29,6 @@
 //! tables, and stops at the first answer.
 
 use std::{
-    ffi::c_void,
     fmt,
     sync::atomic::Ordering,
     thread,
@@ -55,12 +54,6 @@ const CHECK_CALL_BL: u32 = 0x9400_0088;
 const MOV_W0_WZR: u32 = 0x2A1F_03E0;
 /// How often ES is looked for until the patch is decided.
 const POLL: Duration = Duration::from_millis(50);
-
-// libSystem: invalidates the instruction cache for a range of the host's
-// address space (`<libkern/OSCacheControl.h>`).
-unsafe extern "C" {
-    fn sys_icache_invalidate(start: *mut c_void, len: usize);
-}
 
 /// What became of the patch, reported once per run.
 #[derive(Debug, Clone, Copy)]
@@ -240,17 +233,13 @@ impl Machine {
                 // physical address the host can make, which the guest's
                 // view of the same memory shares [inference: Apple's cores
                 // look their instruction caches up by physical address].
-                // Nothing else holds the instruction: Hypervisor.framework
-                // runs guest code natively, with no translated copy.
+                // Hypervisor.framework runs guest code natively, with no
+                // translated copy; the emulated core has one, which it drops.
                 let offset = physical - self.ram.base();
-                // SAFETY: `ram.write` just succeeded for these 4 bytes, so
-                // they lie inside the guest RAM mapping.
-                unsafe {
-                    sys_icache_invalidate(
-                        self.ram.host_ptr().wrapping_add(offset as usize).cast(),
-                        word.len(),
-                    );
-                }
+                crate::cpu::invalidate_instructions(
+                    self.ram.host_ptr().wrapping_add(offset as usize),
+                    word.len(),
+                );
                 self.ram.read(physical, &mut word)?;
                 ForgedTickets::Applied {
                     process,
