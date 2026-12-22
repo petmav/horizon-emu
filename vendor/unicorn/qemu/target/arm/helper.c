@@ -11501,6 +11501,22 @@ uint32_t HELPER(crc32c)(uint32_t acc, uint32_t val, uint32_t bytes)
  */
 int fp_exception_el(CPUARMState *env, int cur_el)
 {
+    /*
+     * Horizon Emu: Unicorn proper never traps these. Kernels switch the
+     * registers lazily by the trap. Of the controls only CPACR_EL1 is the
+     * guest's; the host as EL2 and EL3 traps nothing.
+     */
+    if (env->uc->sys.enabled && cur_el <= 1) {
+        switch (extract64(env->cp15.cpacr_el1, 20, 2)) {
+        case 0:
+        case 2:
+            return 1;
+        case 1:
+            return cur_el == 0 ? 1 : 0;
+        default:
+            return 0;
+        }
+    }
     return 0;
 }
 

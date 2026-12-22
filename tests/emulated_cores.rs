@@ -349,6 +349,36 @@ fn wfi_and_identification_and_trapped_registers() {
     }
 }
 
+/// A SIMD instruction with `CPACR_EL1.FPEN` closed is taken to EL1, by which
+/// kernels know whose registers to save; opened, it runs.
+#[test]
+fn simd_traps_while_it_is_disabled() {
+    let guest = Guest::new();
+    let vectors = RAM_BASE + 0x1000;
+    guest.code(vectors + 0x200, &[hvc(9)]);
+    let entry = guest.code(
+        RAM_BASE,
+        &[
+            0x4F00_E420, // MOVI V0.16B, #1
+            hvc(1),
+            0xD518_1041, // MSR CPACR_EL1, X1
+            0xD503_3FDF, // ISB
+            0x4F00_E440, // MOVI V0.16B, #2
+            hvc(2),
+        ],
+    );
+    let core = guest.core(entry);
+    core.set_sys_reg(SysReg::VBAR_EL1, vectors).unwrap();
+    core.set_sys_reg(SysReg::new(3, 0, 1, 0, 2), 0).unwrap();
+    core.set_gpr(1, 3 << 20).unwrap();
+    expect_hvc(&core, 9);
+    assert_eq!(core.sys_reg(SysReg::ESR_EL1).unwrap() >> 26, 0x07);
+    assert_eq!(core.sys_reg(SysReg::ELR_EL1).unwrap(), entry);
+    core.set_pstate(EL1H_MASKED).unwrap();
+    core.set_pc(entry + 8).unwrap();
+    expect_hvc(&core, 2);
+}
+
 /// The virtual timer's registers hold what is written; arming it, which the
 /// machine has no interrupt for, is reported.
 #[test]
