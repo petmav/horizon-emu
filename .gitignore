@@ -3,3 +3,18 @@
 # The binding crate is built as part of the emulator.
 vendor/unicorn/target/
 vendor/unicorn/Cargo.lock
+
+# A console's firmware, keys and storage: never part of this repository.
+*.zip
+*.7z
+*.rar
+*.keys
+*.nca
+*.nsp
+*.xci
+[Pp]rod[Kk]eys*
+PRODINFO*
+/[Ff]irmware*
+/fw*/
+/keys/
+*.img
