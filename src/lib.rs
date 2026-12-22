@@ -22,6 +22,7 @@
 //!   programs Nintendo did not sign on it.
 //! * [`machine`] ties these into a console and executes it; [`host_pad`]
 //!   reads a gamepad of the host for its Joy-Con.
+//! * [`host`] holds what differs between the host operating systems.
 //! * [`symbols`] and [`svc`] name things for traces, [`ipc`] decodes the
 //!   messages processes send each other, and [`log_manager`] the log
 //!   packets they send the log manager.
@@ -42,6 +43,7 @@ pub mod el3;
 pub mod falcon;
 pub mod gic;
 pub mod homebrew;
+pub mod host;
 pub mod host_pad;
 pub mod hvf;
 pub mod image;
