@@ -28,9 +28,6 @@
 //! * [`ampere`] is what exists of the Switch 2's GPU: its shader
 //!   instructions, disassembled.
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-compile_error!("the only CPU backend is Hypervisor.framework on Apple silicon");
-
 pub mod air;
 pub mod ampere;
 pub mod arm64;

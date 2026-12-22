@@ -3,3 +3,7 @@
 # binary (run, test) is ad-hoc signed before it starts.
 [target.aarch64-apple-darwin]
 runner = "tools/hvf-run.sh"
+
+# audiopus_sys bundles an Opus whose CMakeLists predates what CMake 4 accepts.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
