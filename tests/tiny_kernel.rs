@@ -53,6 +53,8 @@ impl Write for Console {
 fn a_tiny_kernel_brings_up_four_cores() {
     let image = include_bytes!("tiny_kernel/kernel.bin").to_vec();
     let kernel = KernelImage::from_flat(LOAD_ADDRESS, image).unwrap();
+    // By way of the ELF form, as `extract-kernel` leaves kernels.
+    let kernel = KernelImage::from_elf(&kernel.to_elf()).unwrap();
     let console = Console::default();
     let machine = Machine::new(
         Firmware::Kernel(kernel),

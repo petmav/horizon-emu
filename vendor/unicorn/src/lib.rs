@@ -17,6 +17,7 @@ pub const UC_ARM64_SYS_CANCELED: c_int = 0;
 pub const UC_ARM64_SYS_EXCEPTION: c_int = 1;
 pub const UC_ARM64_SYS_DEBUG: c_int = 2;
 pub const UC_ARM64_SYS_YIELD: c_int = 3;
+pub const UC_ARM64_SYS_VTIMER: c_int = 4;
 
 pub const UC_ARM64_REG_X29: c_int = 1;
 pub const UC_ARM64_REG_X30: c_int = 2;

@@ -281,6 +281,7 @@ struct uc_arm64_sys {
     volatile int preempt;   /* end the run, for another core's turn */
     volatile int flush_tlb; /* drop cached translations */
     volatile int flush_tb;  /* drop translated code */
+    volatile int vtimer;    /* the virtual timer was armed */
     /* Why the run ended (UC_ARM64_SYS_*), and its exception. */
     int reason;
     bool entered; /* an exception to EL1 was entered */

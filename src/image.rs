@@ -115,6 +115,32 @@ impl KernelImage {
         })
     }
 
+    /// The image as the ELF [`KernelImage::from_elf`] takes: one PT_LOAD
+    /// segment, at its load address.
+    pub fn to_elf(&self) -> Vec<u8> {
+        const HEADERS: u64 = 64 + 56;
+        let (address, size) = (self.load_address(), self.bytes().len() as u64);
+        let mut elf = b"\x7fELF\x02\x01\x01".to_vec();
+        elf.resize(16, 0);
+        elf.extend(2u16.to_le_bytes()); // executable
+        elf.extend(EM_AARCH64.to_le_bytes());
+        elf.extend(1u32.to_le_bytes());
+        elf.extend(address.to_le_bytes()); // entry
+        elf.extend(64u64.to_le_bytes()); // program headers
+        elf.extend(0u64.to_le_bytes()); // no section headers
+        elf.extend(0u32.to_le_bytes());
+        for field in [64u16, 56, 1, 64, 0, 0] {
+            elf.extend(field.to_le_bytes());
+        }
+        elf.extend(PT_LOAD.to_le_bytes());
+        elf.extend(7u32.to_le_bytes()); // RWX
+        for field in [HEADERS, address, address, size, size, 1] {
+            elf.extend(field.to_le_bytes());
+        }
+        elf.extend(self.bytes());
+        elf
+    }
+
     /// Physical address of the first byte, which is also the entry point.
     pub fn load_address(&self) -> u64 {
         self.blob.load_address

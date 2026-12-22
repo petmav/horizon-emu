@@ -593,6 +593,7 @@ impl<'vm> Vcpu<'vm> {
                 virtual_address,
                 physical_address,
             }),
+            sys::UC_ARM64_SYS_VTIMER => Ended::Exit(Exit::VtimerActivated),
             sys::UC_ARM64_SYS_DEBUG => Ended::Debug {
                 entered: syndrome != 0,
             },

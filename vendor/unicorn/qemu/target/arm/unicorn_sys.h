@@ -18,6 +18,7 @@ enum {
     UC_ARM64_SYS_EXCEPTION = 1, /* taken to EL2 or EL3 */
     UC_ARM64_SYS_DEBUG = 2,     /* breakpoint reached, or step done */
     UC_ARM64_SYS_YIELD = 3,     /* another core's turn */
+    UC_ARM64_SYS_VTIMER = 4,    /* the virtual timer armed, which never fires */
 };
 
 void QEMU_NORETURN arm_sys_unmapped(CPUState *cs, vaddr addr, hwaddr paddr,

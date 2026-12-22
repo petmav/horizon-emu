@@ -69,6 +69,7 @@ usage: horizon-emu info <kernel.elf>
        horizon-emu download-firmware <dir> --keys FILE --prodinfo FILE
                    [--version VERSION] [--jobs N] [--switch2]
        horizon-emu install-nsp <image file> --keys FILE <nsp> ...
+       horizon-emu extract-kernel <new kernel.elf> --keys FILE --firmware DIR
        horizon-emu sign-gamecard <image> <new image> --keys FILE
 
 <kernel.elf> is the package2 kernel wrapped as an ELF (see pkg2elf.py).
@@ -158,6 +159,9 @@ checked first: hashes against the content meta, a ticket for every
 title key. A ticket whose signature Nintendo did not make (one an
 NSP's packer converted) is stored as it is; ES then refuses its title
 key at launch unless the machine runs with --accept-forged-tickets.
+
+extract-kernel writes the kernel of the firmware DIR's package2 (its
+content archives, *.nca) as the ELF that boot and info take.
 
 sign-gamecard writes a copy of a game card image (an XCI, or one after a
 0x1000-byte key area) that mounts through the research chain of
@@ -497,6 +501,9 @@ fn run(arguments: &[String]) -> Result<(), String> {
     if command == "install-nsp" {
         return install_nsp(path, flags).map_err(|error| format!("{path}: {error}"));
     }
+    if command == "extract-kernel" {
+        return extract_kernel(path, flags).map_err(|error| format!("{path}: {error}"));
+    }
     if command == "sign-gamecard" {
         return sign_gamecard(path, flags).map_err(|error| format!("{path}: {error}"));
     }
@@ -800,6 +807,33 @@ fn format_emmc(path: &str, flags: &[String]) -> Result<(), String> {
         };
         install_boot_images(&boot_images, &image, boot.as_ref())?;
     }
+    Ok(())
+}
+
+fn extract_kernel(path: &str, flags: &[String]) -> Result<(), String> {
+    let (mut keys, mut firmware) = (None, None);
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags.next().ok_or_else(usage)?;
+        match flag.as_str() {
+            "--keys" => {
+                keys = Some(KeySet::load(Path::new(value)).map_err(|error| error.to_string())?)
+            }
+            "--firmware" => firmware = Some(Path::new(value)),
+            _ => return Err(usage()),
+        }
+    }
+    let (Some(keys), Some(firmware)) = (keys, firmware) else {
+        return Err("extract-kernel needs --keys and --firmware".into());
+    };
+    let images =
+        nand::boot_images::BootImages::load(firmware, &keys).map_err(|error| error.to_string())?;
+    let kernel = horizon_emu::package2::unpack(&images.normal.package2, &keys)
+        .map_err(|error| error.to_string())?
+        .into_kernel_image()
+        .map_err(|error| error.to_string())?;
+    std::fs::write(path, kernel.to_elf()).map_err(|error| error.to_string())?;
+    println!("kernel: {} bytes", kernel.bytes().len());
     Ok(())
 }
 

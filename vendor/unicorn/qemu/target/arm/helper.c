@@ -2372,6 +2372,10 @@ static void gt_cval_write(CPUARMState *env, const ARMCPRegInfo *ri,
                           int timeridx,
                           uint64_t value)
 {
+    if (env->uc->sys.enabled) {
+        env->cp15.c14_timer[timeridx].cval = value;
+        return;
+    }
 #if 0
     trace_arm_gt_cval_write(timeridx, value);
     env->cp15.c14_timer[timeridx].cval = value;
@@ -2417,6 +2421,15 @@ static void gt_ctl_write(CPUARMState *env, const ARMCPRegInfo *ri,
                          int timeridx,
                          uint64_t value)
 {
+    /* Horizon Emu: only the virtual timer's registers are the engine's. */
+    if (env->uc->sys.enabled) {
+        env->cp15.c14_timer[timeridx].ctl = value & 3;
+        if ((value & 3) == 1) {
+            env->uc->sys.vtimer = 1;
+            cpu_exit(env_cpu(env));
+        }
+        return;
+    }
 #if 0
     ARMCPU *cpu = env_archcpu(env);
     uint32_t oldval = env->cp15.c14_timer[timeridx].ctl;

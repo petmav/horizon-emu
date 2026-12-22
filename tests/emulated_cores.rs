@@ -349,6 +349,36 @@ fn wfi_and_identification_and_trapped_registers() {
     }
 }
 
+/// The virtual timer's registers hold what is written; arming it, which the
+/// machine has no interrupt for, is reported.
+#[test]
+fn the_virtual_timer_is_the_cores_own() {
+    let guest = Guest::new();
+    let entry = guest.code(
+        RAM_BASE,
+        &[
+            0xD51B_E341, // MSR CNTV_CVAL_EL0, X1
+            0xD51B_E33F, // MSR CNTV_CTL_EL0, XZR
+            0xD53B_E342, // MRS X2, CNTV_CVAL_EL0
+            hvc(1),
+            0xD51B_E323, // MSR CNTV_CTL_EL0, X3
+            0x1400_0000, // B .
+        ],
+    );
+    let core = guest.core(entry);
+    core.set_gpr(1, u64::MAX).unwrap();
+    core.set_gpr(3, 1).unwrap();
+    expect_hvc(&core, 1);
+    assert_eq!(core.gpr(2).unwrap(), u64::MAX);
+    loop {
+        match core.run().unwrap() {
+            Exit::Canceled => {}
+            Exit::VtimerActivated => break,
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+}
+
 /// A kick is seen however it falls between entries and exits.
 #[test]
 fn a_kick_is_never_lost() {

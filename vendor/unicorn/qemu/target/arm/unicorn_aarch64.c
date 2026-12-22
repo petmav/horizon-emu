@@ -477,8 +477,13 @@ bool arm_sys_traps(unsigned op0, unsigned op1, unsigned crn, unsigned crm,
     case 11: /* implementation defined */
     case 15:
         return true;
-    case 14: /* counters and timers, less CNTKCTL_EL1 and CNTFRQ_EL0 */
-        return !(crm == 1 && op1 == 0) && !(crm == 0 && op2 == 0);
+    case 14:
+        /*
+         * Counters and timers, less CNTKCTL_EL1, CNTFRQ_EL0, CNTV_CTL_EL0
+         * and CNTV_CVAL_EL0.
+         */
+        return !(crm == 1 && op1 == 0) && !(crm == 0 && op2 == 0) &&
+               !(crm == 3 && op1 == 3 && op2 != 0);
     default:
         return false;
     }
@@ -526,6 +531,11 @@ bool arm_sys_before(CPUState *cs)
     if (sys->flush_tlb) {
         sys->flush_tlb = 0;
         tlb_flush(cs);
+    }
+    if (sys->vtimer) {
+        sys->vtimer = 0;
+        sys->reason = UC_ARM64_SYS_VTIMER;
+        return true;
     }
     if (sys->kick) {
         sys->kick = 0;
