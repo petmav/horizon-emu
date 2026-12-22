@@ -666,6 +666,8 @@ impl<'a, const L: usize> Machine<'a, L> {
     }
 
     /// Error for the instruction being executed.
+    #[cold]
+    #[inline(never)]
     fn unmodeled(&self, what: &str) -> Unmodeled {
         Unmodeled(format!(
             "shader: {} {what} {:#018x} at {:#x}",
@@ -679,12 +681,15 @@ impl<'a, const L: usize> Machine<'a, L> {
         Err(self.unmodeled(what))
     }
 
+    #[inline(always)]
     fn require(&self, ok: bool, what: impl std::fmt::Display) -> Result<(), Unmodeled> {
-        if ok {
-            Ok(())
-        } else {
-            self.fail(&what.to_string())
-        }
+        if ok { Ok(()) } else { self.refuse(&what) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refuse(&self, what: &dyn std::fmt::Display) -> Result<(), Unmodeled> {
+        self.fail(&what.to_string())
     }
 
     fn is_fragment(&self) -> bool {

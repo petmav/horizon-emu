@@ -2133,38 +2133,26 @@ fn rasterize(
         }
         Ok(())
     };
-    // Small draws run on the calling thread; spawning costs more than it
-    // saves below a few thousand pixels.
+    // Small draws run on the calling thread; waking others costs more than
+    // it saves below a few thousand pixels.
     if threads <= 1 || pixels < 16 * 1024 {
         run(&mut groups)?;
     } else {
         let chunk = groups.len().div_ceil(threads * 4).max(1);
         let work = std::sync::Mutex::new(groups.chunks_mut(chunk));
-        let results: Vec<Result<(), Unmodeled>> = std::thread::scope(|scope| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            for _ in 0..threads {
-                let tx = tx.clone();
-                let work = &work;
-                let run = &run;
-                scope.spawn(move || {
-                    // Helpers of the channel's thread, which waits for
-                    // them: their reads are brought up to date as its.
-                    let _exempt = crate::memory::exempt();
-                    loop {
-                        let Some(slice) = work.lock().unwrap().next() else {
-                            break;
-                        };
-                        if let Err(error) = run(slice) {
-                            let _ = tx.send(Err(error));
-                            break;
-                        }
-                    }
-                });
+        let failed = std::sync::Mutex::new(None);
+        super::workers::together(threads, &|| {
+            loop {
+                let Some(slice) = work.lock().unwrap().next() else {
+                    break;
+                };
+                if let Err(error) = run(slice) {
+                    failed.lock().unwrap().get_or_insert(error);
+                    break;
+                }
             }
-            drop(tx);
-            rx.into_iter().collect()
         });
-        if let Some(error) = results.into_iter().find_map(|r| r.err()) {
+        if let Some(error) = failed.into_inner().unwrap() {
             return Err(error);
         }
     }

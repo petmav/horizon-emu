@@ -52,6 +52,7 @@ pub mod surface;
 pub mod texture;
 pub mod three_d;
 pub mod two_d;
+mod workers;
 
 #[cfg(test)]
 mod tests;

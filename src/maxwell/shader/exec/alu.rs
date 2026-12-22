@@ -79,82 +79,116 @@ fn boolean(a: bool, b: bool, op: u32) -> bool {
         _ => a ^ b,
     }
 }
+/// The operation of an instruction, whatever the form of its operands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Name {
+    Mov,
+    Mov32i,
+    Fadd,
+    Fadd32i,
+    Fmul,
+    Fmul32i,
+    Ffma,
+    Ffma32i,
+    Fmnmx,
+    Fset,
+    Fsetp,
+    Isetp,
+    Iset,
+    Iadd,
+    Iadd32i,
+    Lop,
+    Lop32i,
+    Shl,
+    Shr,
+    ShfL,
+    ShfR,
+    Iscadd,
+    Iscadd32i,
+    Sel,
+    F2i,
+    I2f,
+    I2i,
+    F2f,
+    Rro,
+    Mufu,
+}
 impl<const L: usize> Machine<'_, L> {
     pub(super) fn execute_alu(&mut self, active: Mask) -> Result<bool, Unmodeled> {
         let (name, form) = match self.op {
-            Op::MovR => ("MOV", Form::R),
-            Op::MovI => ("MOV", Form::I),
-            Op::MovC => ("MOV", Form::C),
-            Op::Mov32i => ("MOV32I", Form::Imm32),
-            Op::FaddR => ("FADD", Form::R),
-            Op::FaddI => ("FADD", Form::F),
-            Op::FaddC => ("FADD", Form::C),
-            Op::Fadd32i => ("FADD32I", Form::Imm32),
-            Op::FmulR => ("FMUL", Form::R),
-            Op::FmulI => ("FMUL", Form::F),
-            Op::FmulC => ("FMUL", Form::C),
-            Op::Fmul32i => ("FMUL32I", Form::Imm32),
-            Op::FfmaR => ("FFMA", Form::R),
-            Op::FfmaI => ("FFMA", Form::F),
-            Op::FfmaC => ("FFMA", Form::C),
-            Op::FfmaRc => ("FFMA", Form::Rc),
-            Op::Ffma32i => ("FFMA32I", Form::Imm32),
-            Op::FmnmxR => ("FMNMX", Form::R),
-            Op::FmnmxI => ("FMNMX", Form::F),
-            Op::FmnmxC => ("FMNMX", Form::C),
-            Op::FsetR => ("FSET", Form::R),
-            Op::FsetI => ("FSET", Form::F),
-            Op::FsetC => ("FSET", Form::C),
-            Op::FsetpR => ("FSETP", Form::R),
-            Op::FsetpI => ("FSETP", Form::F),
-            Op::FsetpC => ("FSETP", Form::C),
-            Op::IsetpR => ("ISETP", Form::R),
-            Op::IsetpI => ("ISETP", Form::I),
-            Op::IsetpC => ("ISETP", Form::C),
-            Op::IsetR => ("ISET", Form::R),
-            Op::IsetI => ("ISET", Form::I),
-            Op::IsetC => ("ISET", Form::C),
-            Op::IaddR => ("IADD", Form::R),
-            Op::IaddI => ("IADD", Form::I),
-            Op::IaddC => ("IADD", Form::C),
-            Op::Iadd32i => ("IADD32I", Form::Imm32),
-            Op::LopR => ("LOP", Form::R),
-            Op::LopI => ("LOP", Form::I),
-            Op::LopC => ("LOP", Form::C),
-            Op::Lop32i => ("LOP32I", Form::Imm32),
-            Op::ShlR => ("SHL", Form::R),
-            Op::ShlI => ("SHL", Form::I),
-            Op::ShlC => ("SHL", Form::C),
-            Op::ShrR => ("SHR", Form::R),
-            Op::ShrI => ("SHR", Form::I),
-            Op::ShrC => ("SHR", Form::C),
-            Op::ShfLR => ("SHF<", Form::R),
-            Op::ShfLI => ("SHF<", Form::I),
-            Op::ShfRR => ("SHF>", Form::R),
-            Op::ShfRI => ("SHF>", Form::I),
-            Op::IscaddR => ("ISCADD", Form::R),
-            Op::IscaddI => ("ISCADD", Form::I),
-            Op::IscaddC => ("ISCADD", Form::C),
-            Op::Iscadd32i => ("ISCADD32I", Form::Imm32),
-            Op::SelR => ("SEL", Form::R),
-            Op::SelI => ("SEL", Form::I),
-            Op::SelC => ("SEL", Form::C),
-            Op::F2iR => ("F2I", Form::R),
-            Op::F2iI => ("F2I", Form::F),
-            Op::F2iC => ("F2I", Form::C),
-            Op::I2fR => ("I2F", Form::R),
-            Op::I2fI => ("I2F", Form::I),
-            Op::I2fC => ("I2F", Form::C),
-            Op::I2iR => ("I2I", Form::R),
-            Op::I2iI => ("I2I", Form::I),
-            Op::I2iC => ("I2I", Form::C),
-            Op::F2fR => ("F2F", Form::R),
-            Op::F2fI => ("F2F", Form::F),
-            Op::F2fC => ("F2F", Form::C),
-            Op::RroR => ("RRO", Form::R),
-            Op::RroI => ("RRO", Form::F),
-            Op::RroC => ("RRO", Form::C),
-            Op::Mufu => ("MUFU", Form::R),
+            Op::MovR => (Name::Mov, Form::R),
+            Op::MovI => (Name::Mov, Form::I),
+            Op::MovC => (Name::Mov, Form::C),
+            Op::Mov32i => (Name::Mov32i, Form::Imm32),
+            Op::FaddR => (Name::Fadd, Form::R),
+            Op::FaddI => (Name::Fadd, Form::F),
+            Op::FaddC => (Name::Fadd, Form::C),
+            Op::Fadd32i => (Name::Fadd32i, Form::Imm32),
+            Op::FmulR => (Name::Fmul, Form::R),
+            Op::FmulI => (Name::Fmul, Form::F),
+            Op::FmulC => (Name::Fmul, Form::C),
+            Op::Fmul32i => (Name::Fmul32i, Form::Imm32),
+            Op::FfmaR => (Name::Ffma, Form::R),
+            Op::FfmaI => (Name::Ffma, Form::F),
+            Op::FfmaC => (Name::Ffma, Form::C),
+            Op::FfmaRc => (Name::Ffma, Form::Rc),
+            Op::Ffma32i => (Name::Ffma32i, Form::Imm32),
+            Op::FmnmxR => (Name::Fmnmx, Form::R),
+            Op::FmnmxI => (Name::Fmnmx, Form::F),
+            Op::FmnmxC => (Name::Fmnmx, Form::C),
+            Op::FsetR => (Name::Fset, Form::R),
+            Op::FsetI => (Name::Fset, Form::F),
+            Op::FsetC => (Name::Fset, Form::C),
+            Op::FsetpR => (Name::Fsetp, Form::R),
+            Op::FsetpI => (Name::Fsetp, Form::F),
+            Op::FsetpC => (Name::Fsetp, Form::C),
+            Op::IsetpR => (Name::Isetp, Form::R),
+            Op::IsetpI => (Name::Isetp, Form::I),
+            Op::IsetpC => (Name::Isetp, Form::C),
+            Op::IsetR => (Name::Iset, Form::R),
+            Op::IsetI => (Name::Iset, Form::I),
+            Op::IsetC => (Name::Iset, Form::C),
+            Op::IaddR => (Name::Iadd, Form::R),
+            Op::IaddI => (Name::Iadd, Form::I),
+            Op::IaddC => (Name::Iadd, Form::C),
+            Op::Iadd32i => (Name::Iadd32i, Form::Imm32),
+            Op::LopR => (Name::Lop, Form::R),
+            Op::LopI => (Name::Lop, Form::I),
+            Op::LopC => (Name::Lop, Form::C),
+            Op::Lop32i => (Name::Lop32i, Form::Imm32),
+            Op::ShlR => (Name::Shl, Form::R),
+            Op::ShlI => (Name::Shl, Form::I),
+            Op::ShlC => (Name::Shl, Form::C),
+            Op::ShrR => (Name::Shr, Form::R),
+            Op::ShrI => (Name::Shr, Form::I),
+            Op::ShrC => (Name::Shr, Form::C),
+            Op::ShfLR => (Name::ShfL, Form::R),
+            Op::ShfLI => (Name::ShfL, Form::I),
+            Op::ShfRR => (Name::ShfR, Form::R),
+            Op::ShfRI => (Name::ShfR, Form::I),
+            Op::IscaddR => (Name::Iscadd, Form::R),
+            Op::IscaddI => (Name::Iscadd, Form::I),
+            Op::IscaddC => (Name::Iscadd, Form::C),
+            Op::Iscadd32i => (Name::Iscadd32i, Form::Imm32),
+            Op::SelR => (Name::Sel, Form::R),
+            Op::SelI => (Name::Sel, Form::I),
+            Op::SelC => (Name::Sel, Form::C),
+            Op::F2iR => (Name::F2i, Form::R),
+            Op::F2iI => (Name::F2i, Form::F),
+            Op::F2iC => (Name::F2i, Form::C),
+            Op::I2fR => (Name::I2f, Form::R),
+            Op::I2fI => (Name::I2f, Form::I),
+            Op::I2fC => (Name::I2f, Form::C),
+            Op::I2iR => (Name::I2i, Form::R),
+            Op::I2iI => (Name::I2i, Form::I),
+            Op::I2iC => (Name::I2i, Form::C),
+            Op::F2fR => (Name::F2f, Form::R),
+            Op::F2fI => (Name::F2f, Form::F),
+            Op::F2fC => (Name::F2f, Form::C),
+            Op::RroR => (Name::Rro, Form::R),
+            Op::RroI => (Name::Rro, Form::F),
+            Op::RroC => (Name::Rro, Form::C),
+            Op::Mufu => (Name::Mufu, Form::R),
             _ => return Ok(false),
         };
         let w = self.word;
@@ -167,17 +201,17 @@ impl<const L: usize> Machine<'_, L> {
             let bf = f32::from_bits(b);
             let mut cc = false;
             let value = match name {
-                "MOV" | "MOV32I" => {
-                    let mask = bits(w, if name == "MOV" { 39 } else { 12 }, 4);
+                Name::Mov | Name::Mov32i => {
+                    let mask = bits(w, if name == Name::Mov { 39 } else { 12 }, 4);
                     m.require(mask == 15, "partial quad mask")?;
                     b
                 }
-                "FADD" | "FMUL" | "FFMA" | "FMNMX" | "FADD32I" | "FMUL32I" | "FFMA32I" => {
+                Name::Fadd | Name::Fmul | Name::Ffma | Name::Fmnmx | Name::Fadd32i | Name::Fmul32i | Name::Ffma32i => {
                     let wide = form == Form::Imm32;
                     let mut sat = bit(w, if wide { 55 } else { 50 });
                     cc = bit(w, if wide { 52 } else { 47 });
                     let v = match name {
-                        "FADD" | "FADD32I" => {
+                        Name::Fadd | Name::Fadd32i => {
                             if !wide {
                                 m.require(bits(w, 39, 2) == 0, "rounding mode")?;
                             }
@@ -201,7 +235,7 @@ impl<const L: usize> Machine<'_, L> {
                             );
                             flush(float::nan(x + y, &[x, y]), ftz)
                         }
-                        "FMUL" | "FMUL32I" => {
+                        Name::Fmul | Name::Fmul32i => {
                             let round = if wide { 0 } else { bits(w, 39, 2) };
                             let mode = bits(w, if wide { 53 } else { 44 }, 2);
                             m.require(mode <= 2, "FMZ encoding")?;
@@ -226,7 +260,7 @@ impl<const L: usize> Machine<'_, L> {
                                 mode == 1,
                             )
                         }
-                        "FFMA" | "FFMA32I" => {
+                        Name::Ffma | Name::Ffma32i => {
                             if !wide {
                                 m.require(bits(w, 51, 2) == 0, "rounding mode")?;
                             }
@@ -269,7 +303,7 @@ impl<const L: usize> Machine<'_, L> {
                     };
                     (if sat { saturate(v) } else { v }).to_bits()
                 }
-                "MUFU" => {
+                Name::Mufu => {
                     let x = modify(af, bit(w, 46), bit(w, 48));
                     let v = match bits(w, 20, 4) {
                         0 => x.cos(),
@@ -286,10 +320,10 @@ impl<const L: usize> Machine<'_, L> {
                 }
                 // RRO is a range-reduction hint: CPU transcendental operations perform
                 // their own reduction.
-                "RRO" => modify(bf, bit(w, 49), bit(w, 45)).to_bits(),
-                "FSETP" | "FSET" | "ISETP" | "ISET" => {
-                    let fp = name.starts_with('F');
-                    let pred = name.ends_with('P');
+                Name::Rro => modify(bf, bit(w, 49), bit(w, 45)).to_bits(),
+                Name::Fsetp | Name::Fset | Name::Isetp | Name::Iset => {
+                    let fp = matches!(name, Name::Fsetp | Name::Fset);
+                    let pred = matches!(name, Name::Fsetp | Name::Isetp);
                     let bop = bits(w, 45, 2);
                     m.require(bop < 3, "boolean operation")?;
                     let test = if fp {
@@ -319,9 +353,9 @@ impl<const L: usize> Machine<'_, L> {
                         0
                     }
                 }
-                "IADD" | "IADD32I" | "ISCADD" | "ISCADD32I" => {
+                Name::Iadd | Name::Iadd32i | Name::Iscadd | Name::Iscadd32i => {
                     let wide = form == Form::Imm32;
-                    let shift = name.starts_with("ISCADD");
+                    let shift = matches!(name, Name::Iscadd | Name::Iscadd32i);
                     let mut a = if shift {
                         a.wrapping_shl(bits(w, if wide { 53 } else { 39 }, 5))
                     } else {
@@ -364,7 +398,7 @@ impl<const L: usize> Machine<'_, L> {
                     }
                     v
                 }
-                "LOP" | "LOP32I" => {
+                Name::Lop | Name::Lop32i => {
                     let wide = form == Form::Imm32;
                     m.require(!bit(w, if wide { 57 } else { 43 }), "X")?;
                     let a = if bit(w, if wide { 55 } else { 39 }) {
@@ -395,19 +429,19 @@ impl<const L: usize> Machine<'_, L> {
                     cc = bit(w, if wide { 52 } else { 47 });
                     v
                 }
-                "SHL" | "SHR" => {
+                Name::Shl | Name::Shr => {
                     m.require(
-                        bits(w, 43, if name == "SHL" { 1 } else { 2 }) == 0,
+                        bits(w, 43, if name == Name::Shl { 1 } else { 2 }) == 0,
                         "extended shift",
                     )?;
                     let n = if bit(w, 39) { b & 31 } else { b.min(32) };
-                    let a = if name == "SHR" && bit(w, 40) {
+                    let a = if name == Name::Shr && bit(w, 40) {
                         a.reverse_bits()
                     } else {
                         a
                     };
                     cc = bit(w, 47);
-                    if name == "SHL" {
+                    if name == Name::Shl {
                         a.checked_shl(n).unwrap_or(0)
                     } else if bit(w, 48) {
                         ((a as i32) >> n.min(31)) as u32
@@ -422,7 +456,7 @@ impl<const L: usize> Machine<'_, L> {
                 // bits 38:37 (0 32, 2 64 unsigned, 3 64 signed), wrap bit
                 // 50: the count masked to the maximum minus one instead of
                 // clamped to the maximum.
-                "SHF<" | "SHF>" => {
+                Name::ShfL | Name::ShfR => {
                     m.require(bits(w, 48, 2) == 0, "extended funnel shift")?;
                     let maximum = bits(w, 37, 2);
                     m.require(maximum != 1, "maximum shift 1")?;
@@ -436,7 +470,7 @@ impl<const L: usize> Machine<'_, L> {
                     let high = m.r(l, bits(w, 39, 8));
                     let packed = u64::from(high) << 32 | u64::from(a);
                     cc = bit(w, 47);
-                    if name == "SHF<" {
+                    if name == Name::ShfL {
                         (packed.checked_shl(n).unwrap_or(0) >> 32) as u32
                     } else if maximum == 3 {
                         ((packed as i64) >> n.min(63)) as u32
@@ -444,14 +478,14 @@ impl<const L: usize> Machine<'_, L> {
                         packed.checked_shr(n).unwrap_or(0) as u32
                     }
                 }
-                "SEL" => {
+                Name::Sel => {
                     if m.src_pred(l, 39) {
                         a
                     } else {
                         b
                     }
                 }
-                "F2I" | "F2F" => {
+                Name::F2i | Name::F2f => {
                     m.require(bits(w, 10, 2) == 2, "source format")?;
                     m.require(!bit(w, 41), "high half")?;
                     cc = bit(w, 47);
@@ -463,7 +497,7 @@ impl<const L: usize> Machine<'_, L> {
                         2 => x.ceil(),
                         _ => x.trunc(),
                     };
-                    if name == "F2F" {
+                    if name == Name::F2f {
                         m.require(bits(w, 8, 2) == 2, "destination format")?;
                         let v = if bit(w, 42) { rounded } else { x };
                         (if bit(w, 50) { saturate(v) } else { v }).to_bits()
@@ -477,7 +511,7 @@ impl<const L: usize> Machine<'_, L> {
                         }
                     }
                 }
-                "I2F" => {
+                Name::I2f => {
                     m.require(bits(w, 8, 2) == 2, "destination format")?;
                     let fmt = bits(w, 10, 2) | (bits(w, 13, 1) << 2);
                     let selection = bits(w, 41, 2);
@@ -513,7 +547,7 @@ impl<const L: usize> Machine<'_, L> {
                 // SAT, clamped to the destination's range. Only 32-bit
                 // destinations are modeled: how a narrower one is stored
                 // (truncated or extended) is not established here.
-                "I2I" => {
+                Name::I2i => {
                     let destination = bits(w, 8, 2) | (bits(w, 12, 1) << 2);
                     m.require(destination & 3 == 2, "destination narrower than 32 bits")?;
                     // The condition code takes zero and sign of the
@@ -550,21 +584,20 @@ impl<const L: usize> Machine<'_, L> {
                     }
                     x as u32
                 }
-                _ => return m.fail("arithmetic operation"),
             };
             m.set(l, rd, value);
             if cc {
                 let floating = matches!(
                     name,
-                    "FADD"
-                        | "FADD32I"
-                        | "FMUL"
-                        | "FMUL32I"
-                        | "FFMA"
-                        | "FFMA32I"
-                        | "FMNMX"
-                        | "F2F"
-                        | "I2F"
+                    Name::Fadd
+                        | Name::Fadd32i
+                        | Name::Fmul
+                        | Name::Fmul32i
+                        | Name::Ffma
+                        | Name::Ffma32i
+                        | Name::Fmnmx
+                        | Name::F2f
+                        | Name::I2f
                 );
                 let (zero, negative) = if floating {
                     let f = f32::from_bits(value);

@@ -35,6 +35,16 @@ fn modify(v: f64, abs: bool, neg: bool) -> f64 {
     if neg { -v } else { v }
 }
 
+/// The operation of an instruction, whatever the form of its operands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Name {
+    Dadd,
+    Dmul,
+    Dfma,
+    Dmnmx,
+    Dsetp,
+    Dset,
+}
 impl<const L: usize> Machine<'_, L> {
     /// Operand B as a double (`F2F` from an F64 included).
     fn b64(&self, lane: usize, form: Form) -> Result<f64, Unmodeled> {
@@ -62,25 +72,25 @@ impl<const L: usize> Machine<'_, L> {
     /// The instructions of the module documentation; false for others.
     pub(super) fn execute_double(&mut self, active: Mask) -> Result<bool, Unmodeled> {
         let (name, form) = match self.op {
-            Op::DaddR => ("DADD", Form::R),
-            Op::DaddI => ("DADD", Form::F),
-            Op::DaddC => ("DADD", Form::C),
-            Op::DmulR => ("DMUL", Form::R),
-            Op::DmulI => ("DMUL", Form::F),
-            Op::DmulC => ("DMUL", Form::C),
-            Op::DfmaR => ("DFMA", Form::R),
-            Op::DfmaI => ("DFMA", Form::F),
-            Op::DfmaC => ("DFMA", Form::C),
-            Op::DfmaRc => ("DFMA", Form::Rc),
-            Op::DmnmxR => ("DMNMX", Form::R),
-            Op::DmnmxI => ("DMNMX", Form::F),
-            Op::DmnmxC => ("DMNMX", Form::C),
-            Op::DsetpR => ("DSETP", Form::R),
-            Op::DsetpI => ("DSETP", Form::F),
-            Op::DsetpC => ("DSETP", Form::C),
-            Op::DsetR => ("DSET", Form::R),
-            Op::DsetI => ("DSET", Form::F),
-            Op::DsetC => ("DSET", Form::C),
+            Op::DaddR => (Name::Dadd, Form::R),
+            Op::DaddI => (Name::Dadd, Form::F),
+            Op::DaddC => (Name::Dadd, Form::C),
+            Op::DmulR => (Name::Dmul, Form::R),
+            Op::DmulI => (Name::Dmul, Form::F),
+            Op::DmulC => (Name::Dmul, Form::C),
+            Op::DfmaR => (Name::Dfma, Form::R),
+            Op::DfmaI => (Name::Dfma, Form::F),
+            Op::DfmaC => (Name::Dfma, Form::C),
+            Op::DfmaRc => (Name::Dfma, Form::Rc),
+            Op::DmnmxR => (Name::Dmnmx, Form::R),
+            Op::DmnmxI => (Name::Dmnmx, Form::F),
+            Op::DmnmxC => (Name::Dmnmx, Form::C),
+            Op::DsetpR => (Name::Dsetp, Form::R),
+            Op::DsetpI => (Name::Dsetp, Form::F),
+            Op::DsetpC => (Name::Dsetp, Form::C),
+            Op::DsetR => (Name::Dset, Form::R),
+            Op::DsetI => (Name::Dset, Form::F),
+            Op::DsetC => (Name::Dset, Form::C),
             Op::F2fR | Op::F2fI | Op::F2fC if bits(self.word, 8, 2) == 3 || bits(self.word, 10, 2) == 3 => {
                 let form = match self.op {
                     Op::F2fR => Form::R,
@@ -95,28 +105,28 @@ impl<const L: usize> Machine<'_, L> {
         let rd = bits(w, 0, 8);
         let ra = bits(w, 8, 8);
         match name {
-            "DADD" | "DMUL" => self.require(bits(w, 39, 2) == 0, "rounding mode")?,
-            "DFMA" => self.require(bits(w, 50, 2) == 0, "rounding mode")?,
-            "DSETP" | "DSET" => self.require(bits(w, 45, 2) < 3, "boolean operation")?,
+            Name::Dadd | Name::Dmul => self.require(bits(w, 39, 2) == 0, "rounding mode")?,
+            Name::Dfma => self.require(bits(w, 50, 2) == 0, "rounding mode")?,
+            Name::Dsetp | Name::Dset => self.require(bits(w, 45, 2) < 3, "boolean operation")?,
             _ => {}
         }
-        if !matches!(name, "DSETP" | "DSET") {
+        if !matches!(name, Name::Dsetp | Name::Dset) {
             self.require(rd >= RZ || rd % 2 == 0, "odd destination register pair")?;
         }
         self.each(active, |m, l| {
             let a = pair(m, l, ra);
             let b = m.b64(l, form)?;
             let value = match name {
-                "DADD" => {
+                Name::Dadd => {
                     let x = modify(a, bit(w, 46), bit(w, 48));
                     let y = modify(b, bit(w, 49), bit(w, 45));
                     float::nan_f64(x + y, &[x, y])
                 }
-                "DMUL" => {
+                Name::Dmul => {
                     let x = modify(a, false, bit(w, 48));
                     float::nan_f64(x * b, &[x, b])
                 }
-                "DFMA" => {
+                Name::Dfma => {
                     let c = match form {
                         Form::Rc => {
                             let (slot, offset) = (bits(w, 34, 5), bits(w, 20, 14) * 4);
@@ -129,7 +139,7 @@ impl<const L: usize> Machine<'_, L> {
                     let x = modify(a, false, bit(w, 48));
                     float::mul_add_f64(x, b, modify(c, false, bit(w, 49)))
                 }
-                "DMNMX" => {
+                Name::Dmnmx => {
                     let x = modify(a, bit(w, 46), bit(w, 48));
                     let y = modify(b, bit(w, 49), bit(w, 45));
                     if m.src_pred(l, 39) {
@@ -139,7 +149,7 @@ impl<const L: usize> Machine<'_, L> {
                     }
                 }
                 _ => {
-                    let predicate = name == "DSETP";
+                    let predicate = name == Name::Dsetp;
                     let x = modify(a, bit(w, if predicate { 7 } else { 54 }), bit(w, 43));
                     let y = modify(b, bit(w, 44), bit(w, if predicate { 6 } else { 53 }));
                     let test = double_compare(x, y, bits(w, 48, 4));

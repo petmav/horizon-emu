@@ -640,14 +640,13 @@ fn in_rows<T: Send>(items: &mut [T], width: usize, fill: impl Fn(usize, &mut [T]
         return fill(0, items);
     }
     let band = rows.div_ceil(threads);
-    std::thread::scope(|scope| {
-        for (index, items) in items.chunks_mut(band * width).enumerate() {
-            let fill = &fill;
-            // A helper of the channel's thread (see `pipeline::rasterize`).
-            scope.spawn(move || {
-                let _exempt = crate::memory::exempt();
-                fill(index * band, items)
-            });
+    let bands = std::sync::Mutex::new(items.chunks_mut(band * width).enumerate());
+    super::workers::together(threads, &|| {
+        loop {
+            let Some((index, items)) = bands.lock().unwrap().next() else {
+                break;
+            };
+            fill(index * band, items);
         }
     });
 }

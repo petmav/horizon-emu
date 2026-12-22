@@ -616,6 +616,10 @@ pub fn rasterize(
         x1: u32::MAX,
         y1: (y0 + BAND_ROWS) >> ly,
     };
+    let mut passed = Passed {
+        total: backend.passed,
+        count: 0,
+    };
     for triangle in triangles {
         let area = triangle.bounds.intersect(&backend.clip).intersect(&rows);
         if area.is_empty() {
@@ -635,7 +639,16 @@ pub fn rasterize(
                     }
                 }
                 if coverage.iter().any(|&c| c != 0) {
-                    shade_quad(backend, env, triangle, qx, qy, coverage, bands)?;
+                    shade_quad(
+                        backend,
+                        env,
+                        triangle,
+                        qx,
+                        qy,
+                        coverage,
+                        bands,
+                        &mut passed.count,
+                    )?;
                 }
                 qx += 2;
             }
@@ -645,9 +658,26 @@ pub fn rasterize(
     Ok(())
 }
 
+/// The samples of some bands that passed, added to the draw's at the end:
+/// the threads would wait for each other if every sample was.
+struct Passed<'a> {
+    total: Option<&'a std::sync::atomic::AtomicU64>,
+    count: u64,
+}
+
+impl Drop for Passed<'_> {
+    fn drop(&mut self) {
+        if let Some(total) = self.total {
+            total.fetch_add(self.count, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// Shades the quad at (`x`, `y`) whose lanes have samples `coverage`
 /// inside the triangle, and runs each covered sample of each lane
-/// through the stencil and depth tests and blending into its texel.
+/// through the stencil and depth tests and blending into its texel. Adds
+/// the samples that pass to `passed`.
+#[allow(clippy::too_many_arguments)]
 fn shade_quad(
     backend: &Backend<'_>,
     env: &Env<'_>,
@@ -656,6 +686,7 @@ fn shade_quad(
     y: u32,
     coverage: [u16; 4],
     bands: &mut BandSet<'_>,
+    passed: &mut u64,
 ) -> Result<(), Unmodeled> {
     let samples = &backend.multisample.samples;
     let [lx, ly] = samples.log2;
@@ -665,7 +696,7 @@ fn shade_quad(
     // wrote one); the stencil buffer is updated by the operation the
     // outcome selects, a fragment failing either test writes no color
     // (OpenGL 4.6 core, 17.3.3-17.3.4). A passing sample is counted.
-    let test = |bands: &mut BandSet<'_>, px: u32, py: u32, sample: usize, fragment: Option<f32>| {
+    let mut test = |bands: &mut BandSet<'_>, px: u32, py: u32, sample: usize, fragment: Option<f32>| {
         let [cx, cy] = samples.cell(sample);
         let (tx, ty) = (px << lx | cx, py << ly | cy);
         if let (Some(depth), Some(band)) = (backend.depth, bands.depth.as_mut()) {
@@ -703,9 +734,7 @@ fn shade_quad(
                 depth.format.write_depth(incoming, texel);
             }
         }
-        if let Some(passed) = backend.passed {
-            passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        *passed += 1;
         true
     };
     // Tests mandated early: the samples that pass are the fragment's.
