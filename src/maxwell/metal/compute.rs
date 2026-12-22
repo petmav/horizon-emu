@@ -22,7 +22,7 @@ use objc2_metal::{
 
 use super::super::resources::{DrawTextures, Writes};
 use super::super::shader::msl;
-use super::super::shader::{Kernel, Launch};
+use super::super::shader::Kernel;
 use super::super::{GpuMemory, Unmodeled};
 use super::{
     ARENA_LIMIT, ComputePipeline, Renderer, Sampled, bytes_of_u32, composite_kind, format,
@@ -38,16 +38,7 @@ pub(super) struct KernelEntry {
     pipeline: Option<Retained<ComputePipeline>>,
 }
 
-/// One compute launch.
-pub struct Dispatch<'a> {
-    pub kernel: &'a Arc<Kernel>,
-    /// The launch's constant buffers and their bound sizes.
-    pub constants: &'a [(Vec<u8>, usize)],
-    pub textures: &'a DrawTextures<'a>,
-    /// The constant buffer holding the bound-texture handles.
-    pub texture_buffer_index: u32,
-    pub launch: Launch,
-}
+pub use super::super::host_draw::Dispatch;
 
 impl Renderer {
     /// A compute launch on Metal; `Ok(false)` if Metal cannot run it

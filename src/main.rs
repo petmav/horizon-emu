@@ -264,7 +264,7 @@ options:
                       stops the machine and ends the program; when the
                       machine stops by itself, the window stays, showing
                       the screen as it was left, until it is closed. A
-                      gamepad connected to the Mac plays the console's
+                      gamepad connected to the host plays the console's
                       Joy-Con in it, beside the keys, while the program is
                       the one in front: both Joy-Con paired over Bluetooth
                       or a Pro Controller as labelled, another maker's pad
@@ -274,17 +274,18 @@ options:
   --no-host-gamepad   with --window, leave the host's gamepads alone
   --trace-host-gamepad
                       with --window, print what each host gamepad reads
-                      (the GameController framework's element names) and
-                      what that does to the Joy-Con, whenever it changes
+                      (element names as the GameController framework has
+                      them) and what that does to the Joy-Con, whenever it changes
   --screenshot FILE   when the machine stops, save what its screen shows as
                       a PNG
   --screenshot-at SECONDS:FILE
                       save what the screen shows as a PNG SECONDS after the
                       machine starts; may be given more than once
-  --renderer NAME     draw the GPU's 3D work with `metal` (the host GPU, the
-                      default when there is one; what it cannot do falls
-                      back to software per draw) or `software` (the
-                      reference, the default without a Metal device)
+  --renderer NAME     draw the GPU's 3D work with `metal` (the host GPU,
+                      on macOS, the default when there is a device; what it
+                      cannot do falls back to software per draw) or
+                      `software` (the reference, the default without a Metal
+                      device and the only one on other hosts)
   --gpu-capture FILE  record every GPU channel's method calls and the guest
                       memory its engines read, for replay
                       (horizon_emu::maxwell::capture)

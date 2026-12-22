@@ -60,8 +60,9 @@
 //!
 //! EXECUTE reads the input picture (block-linear NV12, the block height
 //! of the input configuration in GOBs: the VIC's output of the same
-//! submission chain, 2-GOB blocks) and encodes it with VideoToolbox
-//! (`videotoolbox`). The driver writes the sequence and picture parameter
+//! submission chain, 2-GOB blocks) and encodes it with the host's encoder
+//! (`host`: VideoToolbox; other hosts have none, and EXECUTE refuses). The
+//! driver writes the sequence and picture parameter
 //! sets itself (grc `0x211540` puts them before the picture's data); NVENC
 //! writes the slices, so the host encoder's slices get headers written
 //! again for the driver's sets (`h264`). Into the bitstream buffer
@@ -119,7 +120,11 @@
 //! refuses. No fence completes for work not done.
 
 mod h264;
-mod videotoolbox;
+/// The host's H.264 encoder. Only macOS has one that writes slices the
+/// driver's parameter sets decode (see `nvenc/no_encoder.rs`).
+#[cfg_attr(target_os = "macos", path = "nvenc/videotoolbox.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "nvenc/no_encoder.rs")]
+mod host;
 
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
@@ -131,7 +136,41 @@ use crate::{
     maxwell::texture::layout::{BlockLinear, BlockLinearSurface},
     snapshot::{Snapshot, SnapshotError, decode, encode},
 };
-use videotoolbox::{Encoder, Format, Rate};
+use host::Encoder;
+
+/// What the session is made for: changing it takes a new session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Format {
+    pub width: u32,
+    pub height: u32,
+    /// CABAC rather than CAVLC.
+    pub cabac: bool,
+}
+
+/// The rate control's targets, set on the running session
+/// (on macOS `kVTCompressionPropertyKey_AverageBitRate` and
+/// `ExpectedFrameRate`).
+// Read by the VideoToolbox encoder only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rate {
+    /// Bits a second.
+    pub bit_rate: u32,
+    /// Pictures a second; none when the driver gives none, which leaves
+    /// the session's last.
+    pub frame_rate: Option<f64>,
+}
+
+/// One encoded picture: its NAL units (header byte first, no start code,
+/// emulation prevention bytes in) and the session's parameter sets for it.
+// Read by the VideoToolbox encoder only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub struct Encoded {
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
+    pub nal_units: Vec<Vec<u8>>,
+}
 
 /// Host1x class of NVENC (nvservices' engine configuration `0xee170`;
 /// Linux `include/linux/host1x.h` `HOST1X_CLASS_NVENC`).

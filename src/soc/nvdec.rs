@@ -1,6 +1,7 @@
 //! Video decoder (NVDEC 2.0, host1x class 0xF0): its THI registers, its
 //! methods, the firmware nvservices boots it with, and H.264 decoding by
-//! the host's decoder.
+//! the host's decoder (module `host`: VideoToolbox on macOS, OpenH264
+//! elsewhere, which takes I and P slices only).
 //!
 //! # Firmware
 //!
@@ -41,7 +42,7 @@
 //! # Decoding
 //!
 //! EXECUTE decodes one H.264 picture (module `h264` has the picture setup
-//! and how the stream is rebuilt from it) with VideoToolbox (`videotoolbox`)
+//! and how the stream is rebuilt from it) with the host decoder
 //! and writes it where NVDEC writes it: NV12 at the luma and chroma
 //! surfaces of `CurrPicIdx` (plus the frame offsets of the picture setup),
 //! block linear with blocks `2 << gob_height` GOBs high and rows of the
@@ -84,7 +85,12 @@
 //! pictures cannot give them.
 
 mod h264;
-pub(crate) mod videotoolbox;
+/// The host's H.264 decoder: a `Session` made of the parameter sets,
+/// which decodes each sample given it into that sample's [`Frame`] before
+/// returning, so that pictures come out in decoding order.
+#[cfg_attr(target_os = "macos", path = "nvdec/videotoolbox.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "nvdec/openh264.rs")]
+pub(crate) mod host;
 
 use std::{
     collections::BTreeMap,
@@ -197,11 +203,21 @@ struct Stream {
     history: Vec<Vec<u8>>,
 }
 
+/// A decoded picture: `width`×`height` luma bytes, then `height / 2` rows
+/// of `width` bytes of Cb/Cr pairs (Cb first).
+#[derive(Debug, Default)]
+pub(crate) struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub luma: Vec<u8>,
+    pub chroma: Vec<u8>,
+}
+
 /// A decompression session and the parameter sets it was made for.
 struct Decoder {
     sps: Vec<u8>,
     pps: BTreeMap<u32, Vec<u8>>,
-    session: videotoolbox::Session,
+    session: host::Session,
 }
 
 impl Nvdec {
@@ -313,14 +329,14 @@ impl Nvdec {
 
     /// Decodes `sample`, the stream's next picture, first bringing the
     /// decoder to the end of the stream's history if it is not there.
-    fn decode(&self, stream: &Stream, sample: &[u8]) -> Result<videotoolbox::Frame, String> {
+    fn decode(&self, stream: &Stream, sample: &[u8]) -> Result<Frame, String> {
         let mut decoder = self.decoder.lock().unwrap();
         let current = decoder
             .as_ref()
             .is_some_and(|d| d.sps == stream.sps && d.pps == stream.pps);
         if !current || stream.history.is_empty() {
             let pps: Vec<&[u8]> = stream.pps.values().map(Vec::as_slice).collect();
-            let mut session = videotoolbox::Session::new(&stream.sps, &pps)?;
+            let mut session = host::Session::new(&stream.sps, &pps)?;
             for earlier in &stream.history {
                 session.decode(earlier)?;
             }
@@ -338,7 +354,7 @@ impl Nvdec {
         &self,
         methods: &[u32; method::COUNT],
         info: &PictureInfo,
-        frame: &videotoolbox::Frame,
+        frame: &Frame,
     ) -> Result<(), String> {
         let (width, height) = (16 * info.width_mbs, 16 * info.height_mbs);
         if (frame.width, frame.height) != (width, height) {

@@ -47,20 +47,7 @@ use super::{
     ComputePipeline, Content, MetalTexture, Renderer, State, bytes_of_u32, extent, overlap,
 };
 
-/// A blit that moves texels: texel (`rect.x0 + i`, `rect.y0 + j`) of
-/// `destination` becomes texel (`columns[i]`, `rows[j]`) of `source`.
-pub struct Blit<'a> {
-    pub source: Surface,
-    pub destination: Surface,
-    /// The format of both surfaces.
-    pub format: ColorFormat,
-    /// The destination texels written, inside the surface.
-    pub rect: Rect,
-    /// The source column of each column of `rect`, inside the surface.
-    pub columns: &'a [u32],
-    /// The source row of each row of `rect`.
-    pub rows: &'a [u32],
-}
+pub use super::super::host_draw::Blit;
 
 /// The words of the kernel ([`BLIT_SOURCE`] `BlitWords`): the destination
 /// rectangle in texels, and log2 of the samples per pixel in x and y of

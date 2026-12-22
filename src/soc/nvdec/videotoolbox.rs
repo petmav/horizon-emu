@@ -11,6 +11,8 @@
 
 use std::ffi::c_void;
 
+use super::Frame;
+
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = *const c_void;
 type CFDictionaryRef = *const c_void;
@@ -151,16 +153,6 @@ const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 const CF_NUMBER_SINT32: isize = 3;
 /// `kCMBlockBufferAssureMemoryNowFlag`.
 const ASSURE_MEMORY_NOW: u32 = 1;
-
-/// A decoded picture: `width`×`height` luma bytes, then `height / 2` rows
-/// of `width` bytes of Cb/Cr pairs (Cb first).
-#[derive(Debug, Default)]
-pub struct Frame {
-    pub width: u32,
-    pub height: u32,
-    pub luma: Vec<u8>,
-    pub chroma: Vec<u8>,
-}
 
 /// What the output callback leaves for the call that decoded the sample.
 #[derive(Default)]

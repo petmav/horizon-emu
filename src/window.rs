@@ -15,6 +15,11 @@
 //!
 //! AppKit only lets a process's first thread own windows, so the window
 //! belongs to the thread that called `main` and the machine runs on others.
+//!
+//! Sizes and positions are the window system's logical ones: on a scaled
+//! display (a Retina Mac, or Windows scaling, the program declaring no DPI
+//! awareness) the system stretches the picture, and the pointer is given in
+//! the same units as the window's size.
 
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -28,7 +33,9 @@ use horizon_emu::{
     },
 };
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, ScaleMode, Window, WindowOptions};
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSApplication;
 
 const TITLE: &str = "horizon-emu";
@@ -263,9 +270,7 @@ impl ScreenWindow {
         }
         if let Some(pads) = &mut self.pads {
             // As with the keys, the program in front is the one played.
-            // The window belongs to the main thread, which this is.
-            let front = MainThreadMarker::new()
-                .is_some_and(|main| NSApplication::sharedApplication(main).isActive());
+            let front = in_front(&mut self.window);
             let pad = pads.poll(front, |line| {
                 eprintln!("{line}");
                 log.push(&line);
@@ -296,4 +301,17 @@ impl ScreenWindow {
         ((0.0..width).contains(&x) && (0.0..height).contains(&y))
             .then(|| ((x * 1280.0 / width) as u16, (y * 720.0 / height) as u16))
     }
+}
+
+/// Whether the program is the one in front.
+#[cfg(target_os = "macos")]
+fn in_front(_window: &mut Window) -> bool {
+    // The window belongs to the main thread, which this is.
+    MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isActive())
+}
+
+/// Whether the window, the program's only one, has the focus.
+#[cfg(not(target_os = "macos"))]
+fn in_front(window: &mut Window) -> bool {
+    window.is_active()
 }
