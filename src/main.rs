@@ -276,7 +276,16 @@ options:
                       or a Pro Controller as labelled, another maker's pad
                       with A B X Y by place (A is the right-hand button);
                       one Joy-Con alone is its half, its rail buttons
-                      standing in for L and ZL or R and ZR
+                      standing in for L and ZL or R and ZR. The keys:
+                        A  Space or Enter      B  B or Backspace
+                        X  X                   Y  Y
+                        L  U    ZL  Q          R  R or O    ZR  E
+                        +  =    -  -           HOME  H      Capture  C
+                        directions   arrows    POWER  P
+                        left stick   W A S D, pressed in: comma
+                        right stick  I J K L, pressed in: full stop
+                        Tab slides the Joy-Con off the rails or on, and
+                        the mouse is a finger on the screen
   --no-host-gamepad   with --window, leave the host's gamepads alone
   --trace-host-gamepad
                       with --window, print what each host gamepad reads

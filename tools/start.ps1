@@ -178,6 +178,12 @@ try {
     if ($SetupOnly) { Say 'All set up'; exit 0 }
 
     Say 'Starting. The first picture takes about a minute.'
+    Write-Host @'
+Keys:  A  Space or Enter     B  B or Backspace     X  X     Y  Y
+       directions  arrows    left stick  W A S D   right stick  I J K L
+       L  U   ZL  Q   R  R or O   ZR  E   +  =   -  -   HOME  H   POWER  P
+       The mouse touches the screen. A gamepad works too.
+'@
     $console = @('boot', "$root\fw\kernel.elf", '--keys', "$root\keys\virtual.keys",
         '--emmc', $storage, '--joycons', '0', '--window')
     if (-not $NoSave) { $console += '--emmc-writable' }

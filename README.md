@@ -35,6 +35,18 @@ Horizon Emu is built primarily to execute NVIDIA Maxwell 2.0 architecture, and i
 
 The first time it installs the build tools that are missing (Visual C++, CMake, Ninja and Rust, through winget), builds the emulator, installs the firmware on a new virtual console and starts it; after that it only starts it. The first picture takes about a minute. What the console saves is kept in `keys/console/emmc.img`, which only `keys/virtual.keys` can read: keep the two together. Delete both for a new console.
 
+| Console | Keyboard |
+| --- | --- |
+| A / B / X / Y | Space or Enter / B or Backspace / X / Y |
+| Directions | Arrow keys |
+| Left stick / right stick | W A S D / I J K L (pressed in: `,` / `.`) |
+| L / ZL / R / ZR | U / Q / R or O / E |
+| + / - / HOME / Capture / POWER | `=` / `-` / H / C / P |
+| Joy-Con off or on the rails | Tab |
+| Touch screen | Mouse |
+
+A gamepad works too.
+
 `-NoSave` keeps nothing of a session, and `-SetupOnly` does not start the console.
 
 ## Building

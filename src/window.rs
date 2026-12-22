@@ -21,7 +21,11 @@
 //! awareness) the system stretches the picture, and the pointer is given in
 //! the same units as the window's size.
 
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use font8x8::legacy::BASIC_LEGACY;
 use horizon_emu::{
@@ -39,6 +43,8 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 
 const TITLE: &str = "horizon-emu";
+/// The keys one looks for first, for the title of a running machine's window.
+const TITLE_KEYS: &str = "A: Space/Enter   B: B/Backspace   X: X   Y: Y   Arrows   +: =   HOME: H";
 /// Size of the console's screen, used until the machine has a picture.
 const INITIAL_SIZE: (usize, usize) = (1280, 720);
 const REFRESH_RATE: usize = 60;
@@ -54,26 +60,27 @@ const LOG_COLUMNS: usize = 96;
 const LOG_KEPT: usize = 256;
 const LOG_COLOR: u32 = 0x00E8_E8E8;
 
-/// Which key holds which button of the Joy-Con.
-const KEYS: [(Key, Button); 18] = [
-    (Key::Space, Button::A),
-    (Key::B, Button::B),
-    (Key::X, Button::X),
-    (Key::Y, Button::Y),
-    (Key::L, Button::L),
-    (Key::R, Button::R),
-    (Key::Q, Button::ZL),
-    (Key::E, Button::ZR),
-    (Key::Up, Button::UP),
-    (Key::Down, Button::DOWN),
-    (Key::Left, Button::LEFT),
-    (Key::Right, Button::RIGHT),
-    (Key::Equal, Button::PLUS),
-    (Key::Minus, Button::MINUS),
-    (Key::H, Button::HOME),
-    (Key::C, Button::CAPTURE),
-    (Key::Comma, Button::LEFT_STICK),
-    (Key::Period, Button::RIGHT_STICK),
+/// Which keys hold which button of the Joy-Con. The letters around them push
+/// the sticks ([`STICK_KEYS`]), A among them.
+const KEYS: [(&[Key], Button); 18] = [
+    (&[Key::Space, Key::Enter], Button::A),
+    (&[Key::B, Key::Backspace], Button::B),
+    (&[Key::X], Button::X),
+    (&[Key::Y], Button::Y),
+    (&[Key::U], Button::L),
+    (&[Key::R, Key::O], Button::R),
+    (&[Key::Q], Button::ZL),
+    (&[Key::E], Button::ZR),
+    (&[Key::Up], Button::UP),
+    (&[Key::Down], Button::DOWN),
+    (&[Key::Left], Button::LEFT),
+    (&[Key::Right], Button::RIGHT),
+    (&[Key::Equal], Button::PLUS),
+    (&[Key::Minus], Button::MINUS),
+    (&[Key::H], Button::HOME),
+    (&[Key::C], Button::CAPTURE),
+    (&[Key::Comma], Button::LEFT_STICK),
+    (&[Key::Period], Button::RIGHT_STICK),
 ];
 
 /// The key that holds the console's power button.
@@ -143,6 +150,53 @@ impl LogOverlay {
     }
 }
 
+/// How many pictures the console presents before a button it was told of
+/// changes again, and how long that is waited for where it presents none.
+const PICTURES_HELD: u64 = 3;
+const LONGEST_HELD: Duration = Duration::from_millis(500);
+
+/// A button, or a finger, between the host and the console. Programs look at
+/// the buttons once per picture, and a tap is over between two of them where
+/// the host draws only a few in a second. So the console is told of a change
+/// only when it has had the time to see the one before: a tap lasts longer,
+/// and a second one made meanwhile follows it.
+#[derive(Default, Clone, Copy)]
+struct Tap {
+    /// Whether the user holds it.
+    down: bool,
+    /// Whether the console was told that it is held.
+    told: bool,
+    /// Whether it was pressed anew since the console was told.
+    again: bool,
+    /// When the console was told: the pictures presented by then, the time.
+    since: Option<(u64, Instant)>,
+}
+
+impl Tap {
+    /// Takes in whether it is held now, `pictures` having been presented.
+    /// True if the console is to be told of a change.
+    fn step(&mut self, down: bool, pictures: u64, now: Instant) -> bool {
+        self.again |= down && !self.down;
+        self.down = down;
+        let seen = self.since.is_none_or(|(before, at)| {
+            pictures.abs_diff(before) >= PICTURES_HELD || now.duration_since(at) >= LONGEST_HELD
+        });
+        let next = match self.told {
+            true => self.down && !self.again,
+            false => self.down || self.again,
+        };
+        if !seen || next == self.told {
+            return false;
+        }
+        if next {
+            self.again = false;
+        }
+        self.told = next;
+        self.since = Some((pictures, now));
+        true
+    }
+}
+
 pub struct ScreenWindow {
     window: Window,
     /// The picture last shown, a `0x00RRGGBB` word per pixel.
@@ -154,17 +208,22 @@ pub struct ScreenWindow {
     /// Where the mouse last touched the screen, as the machine was told.
     /// Changes only are passed on, so `--touch` fingers are left alone.
     touching: Option<(u16, u16)>,
-    /// Which of [`KEYS`] were down, as the machine was told. Changes only
-    /// are passed on, so `--press` is left alone.
-    held: [bool; KEYS.len()],
+    finger: Tap,
+    /// Which of [`KEYS`] are down. Changes only are passed on, so `--press`
+    /// is left alone.
+    held: [Tap; KEYS.len()],
     /// Whether [`POWER_KEY`] was down, as the machine was told.
     power_held: bool,
+    /// Which of [`STICK_KEYS`] are down.
+    stick_keys: [[Tap; 4]; 2],
     /// Where the keys last pushed each stick, as the machine was told.
     sticks: [(i8, i8); 2],
     /// The host's gamepads, unless they are left alone, and what they
     /// last did, as the machine was told.
     pads: Option<HostPads>,
     pad: Pad,
+    /// The buttons they hold, by their bit in [`Pad::buttons`].
+    pad_buttons: [Tap; 32],
 }
 
 impl ScreenWindow {
@@ -176,7 +235,7 @@ impl ScreenWindow {
             ..WindowOptions::default()
         };
         let (width, height) = INITIAL_SIZE;
-        let mut window = Window::new(TITLE, width, height, options)
+        let mut window = Window::new(&format!("{TITLE}   |   {TITLE_KEYS}"), width, height, options)
             .map_err(|error| format!("cannot open a window: {error}"))?;
         window.set_target_fps(REFRESH_RATE);
         Ok(Self {
@@ -185,11 +244,14 @@ impl ScreenWindow {
             size: INITIAL_SIZE,
             problem: None,
             touching: None,
-            held: [false; KEYS.len()],
+            finger: Tap::default(),
+            held: [Tap::default(); KEYS.len()],
             power_held: false,
+            stick_keys: [[Tap::default(); 4]; 2],
             sticks: [(0, 0); 2],
             pads,
             pad: Pad::default(),
+            pad_buttons: [Tap::default(); 32],
         })
     }
 
@@ -239,18 +301,25 @@ impl ScreenWindow {
             return false;
         }
         // A held left button over the picture is a finger on the glass.
-        let finger = self.finger();
+        let (pictures, now) = (machine.display_flips(), Instant::now());
+        let mouse = self.finger();
+        self.finger.step(mouse.is_some(), pictures, now);
+        let finger = match self.finger {
+            Tap { told: false, .. } => None,
+            // Lifted, or put down elsewhere, before the console saw it here.
+            Tap { again: true, .. } => self.touching,
+            _ => mouse.or(self.touching),
+        };
         if finger != self.touching && machine.set_touch(finger) {
             self.touching = finger;
         }
         if self.window.is_key_pressed(RAILS_KEY, KeyRepeat::No) {
             machine.seat_joycons(!machine.joycons_seated());
         }
-        for ((key, button), held) in KEYS.into_iter().zip(&mut self.held) {
-            let down = self.window.is_key_down(key);
-            if down != *held {
-                machine.press(button, down);
-                *held = down;
+        for ((keys, button), held) in KEYS.into_iter().zip(&mut self.held) {
+            let down = keys.iter().any(|&key| self.window.is_key_down(key));
+            if held.step(down, pictures, now) {
+                machine.press(button, held.told);
             }
         }
         let down = self.window.is_key_down(POWER_KEY);
@@ -258,23 +327,32 @@ impl ScreenWindow {
             machine.press_power(down);
             self.power_held = down;
         }
-        for ((stick, [up, down, left, right]), last) in STICK_KEYS.into_iter().zip(&mut self.sticks) {
-            let axis = |positive: Key, negative: Key| {
-                i8::from(self.window.is_key_down(positive)) - i8::from(self.window.is_key_down(negative))
-            };
-            let now = (axis(right, left), axis(up, down));
-            if now != *last {
-                machine.set_stick(stick, f32::from(now.0), f32::from(now.1));
-                *last = now;
+        for (((stick, keys), taps), last) in
+            STICK_KEYS.into_iter().zip(&mut self.stick_keys).zip(&mut self.sticks)
+        {
+            for (key, tap) in keys.into_iter().zip(taps.iter_mut()) {
+                tap.step(self.window.is_key_down(key), pictures, now);
+            }
+            let [up, down, left, right] = taps.map(|tap| i8::from(tap.told));
+            let pushed = (right - left, up - down);
+            if pushed != *last {
+                machine.set_stick(stick, f32::from(pushed.0), f32::from(pushed.1));
+                *last = pushed;
             }
         }
         if let Some(pads) = &mut self.pads {
             // As with the keys, the program in front is the one played.
             let front = in_front(&mut self.window);
-            let pad = pads.poll(front, |line| {
+            let mut pad = pads.poll(front, |line| {
                 eprintln!("{line}");
                 log.push(&line);
             });
+            let mut buttons = 0;
+            for (bit, tap) in self.pad_buttons.iter_mut().enumerate() {
+                tap.step(pad.buttons >> bit & 1 != 0, pictures, now);
+                buttons |= u32::from(tap.told) << bit;
+            }
+            pad.buttons = buttons;
             if pad != self.pad {
                 machine.set_pad(pad);
                 self.pad = pad;
@@ -314,4 +392,57 @@ fn in_front(_window: &mut Window) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn in_front(window: &mut Window) -> bool {
     window.is_active()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the console is told when the button is as `down` says at each
+    /// step of 20 ms, a picture being presented every `steps_per_picture`.
+    fn told(down: &[bool], steps_per_picture: u64) -> Vec<bool> {
+        let (mut tap, start) = (Tap::default(), Instant::now());
+        (0..)
+            .zip(down)
+            .map(|(step, &down)| {
+                let now = start + Duration::from_millis(20) * step;
+                tap.step(down, u64::from(step) / steps_per_picture, now);
+                tap.told
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tap_lasts_until_the_console_saw_it() {
+        // 40 ms at 10 pictures in a second.
+        let mut down = [false; 40];
+        down[..2].fill(true);
+        assert_eq!(told(&down, 5).iter().filter(|&&held| held).count(), 15);
+        // Without any picture it ends all the same.
+        assert_eq!(told(&down, 1000).iter().filter(|&&held| held).count(), 25);
+        // What is held longer is let go of at once.
+        down[..20].fill(true);
+        assert_eq!(told(&down, 5), down);
+    }
+
+    #[test]
+    fn a_second_tap_made_meanwhile_follows() {
+        let mut down = [false; 80];
+        for step in [0, 1, 4, 5] {
+            down[step] = true;
+        }
+        let told = told(&down, 5);
+        let presses = told.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert!(told[0] && presses == 1 && !told[79], "{told:?}");
+    }
+
+    #[test]
+    fn no_key_does_two_things() {
+        let buttons = KEYS.iter().flat_map(|(keys, _)| keys.iter().copied());
+        let sticks = STICK_KEYS.iter().flat_map(|(_, keys)| keys.iter().copied());
+        let all: Vec<Key> = buttons.chain(sticks).chain([POWER_KEY, RAILS_KEY]).collect();
+        for (index, key) in all.iter().enumerate() {
+            assert!(!all[..index].contains(key), "{key:?}");
+        }
+    }
 }
