@@ -78,13 +78,14 @@
 mod game_card;
 mod ssl;
 
-use std::{fs::File, ops::Range, os::unix::fs::FileExt};
+use std::{fs::File, ops::Range};
 
 use rsa::RsaPrivateKey;
 
 pub use self::game_card::GameCardIdentity;
 pub use self::ssl::SslIdentity;
 use super::{NandError, bis, crypto::sha256, partition_range, storage_keys};
+use crate::host::fs::PositionalIo;
 use crate::keys::KeySet;
 
 /// The partition the data goes to.

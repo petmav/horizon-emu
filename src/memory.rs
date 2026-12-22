@@ -36,6 +36,8 @@ use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{io, ptr};
 
+use crate::host::mem;
+
 /// One contiguous block of guest-physical memory.
 ///
 /// The guest's vCPUs write this memory behind the compiler's back while host
@@ -187,24 +189,11 @@ impl GuestRam {
     /// Reserves `len` zeroed bytes at guest-physical `base`. Pages are
     /// committed lazily, so a multi-gigabyte block costs what the guest touches.
     pub fn new(base: u64, len: usize) -> io::Result<Self> {
-        // SAFETY: anonymous private mapping; no existing memory is affected.
-        let host = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        if host == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        let host = mem::alloc(len)?.as_ptr();
         Ok(Self {
             base,
             len,
-            host: host.cast(),
+            host,
             watch: OnceLock::new(),
             hook: OnceLock::new(),
         })
@@ -505,8 +494,9 @@ impl GuestRam {
 
 impl Drop for GuestRam {
     fn drop(&mut self) {
-        // SAFETY: `host`/`len` are exactly what mmap returned.
-        unsafe { libc::munmap(self.host.cast(), self.len) };
+        // SAFETY: `host`/`len` are what `new` allocated, and the block
+        // goes away with its only owner.
+        unsafe { mem::free(self.host, self.len) };
     }
 }
 

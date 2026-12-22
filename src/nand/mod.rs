@@ -42,10 +42,10 @@ use std::{
     fs::File,
     io,
     ops::Range,
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
 
+use crate::host::fs::{PositionalIo, set_len_sparse};
 use crate::keys::KeySet;
 use bis::{BisKeys, MissingKey, Xts};
 use fat::{Fat32, FatError, MountedFat32, Sectors};
@@ -314,7 +314,7 @@ fn layout() -> [(u64, Vec<u8>); 5] {
 /// Makes `image` a blank, partitioned user area. The file is sparse: only
 /// the partition tables are written.
 pub fn format_user_area(image: &File) -> io::Result<()> {
-    image.set_len(USER_AREA_SIZE)?;
+    set_len_sparse(image, USER_AREA_SIZE)?;
     for (sector, data) in layout() {
         image.write_all_at(&data, sector * SECTOR_SIZE)?;
     }
@@ -976,8 +976,6 @@ mod tests {
 
     #[test]
     fn firmware_lands_where_the_content_manager_looks_and_the_image_stays_sparse() {
-        use std::os::unix::fs::MetadataExt;
-
         // The key file of a console that does not exist.
         let mut text = String::new();
         for (index, name) in [
@@ -1061,9 +1059,8 @@ mod tests {
         // 29 GiB of image, of which the boot sectors, FATs, directories
         // and files exist: the largest part 13 MiB of FATs for the user
         // partition.
-        let metadata = image.metadata().unwrap();
-        assert_eq!(metadata.len(), USER_AREA_SIZE);
-        assert!(metadata.blocks() * 512 < 32 << 20);
+        assert_eq!(image.metadata().unwrap().len(), USER_AREA_SIZE);
+        assert!(crate::host::fs::allocated_bytes(&image).unwrap() < 32 << 20);
 
         std::fs::write(firmware.join("update.nca"), b"").unwrap();
         let misnamed = firmware_contents(&firmware);

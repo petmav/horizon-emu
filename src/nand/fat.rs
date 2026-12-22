@@ -55,8 +55,9 @@ use std::{
     fs::File,
     io::{self, Read},
     ops::Range,
-    os::unix::fs::FileExt,
 };
+
+use crate::host::fs::PositionalIo;
 
 pub const SECTOR_SIZE: usize = 512;
 
